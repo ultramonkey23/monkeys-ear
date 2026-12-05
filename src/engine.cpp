@@ -135,6 +135,27 @@ void MonkeysEarEngine::update_pattern_sequencer() {
     pattern_sequencer_.configure(*this, seq);
 }
 
+void MonkeysEarEngine::update_sample_deck() {
+    const auto& p = preset_manager_.get_current();
+    SampleDeckSettings deck{};
+    deck.enabled = p.sample_deck_enabled;
+    // Routing flag stays engine-side (not recall state): preserve it.
+    deck.trigger_from_midi = sample_deck_.settings().trigger_from_midi;
+    deck.trigger_slot = p.sample_deck_trigger_slot;
+    deck.base_note = p.sample_deck_base_note;
+    deck.level = p.sample_deck_level;
+    deck.attack_seconds = p.sample_deck_attack;
+    deck.release_seconds = p.sample_deck_release;
+    deck.one_shot = p.sample_deck_one_shot;
+    deck.loop_slices = p.sample_deck_loop;
+    sample_deck_.set_settings(deck);
+    for (int slot = 0; slot < kSampleDeckSlots; ++slot) {
+        const int count = p.sample_deck_slice_counts[static_cast<size_t>(slot)];
+        if (count > 0)
+            sample_deck_.set_slices(slot, p.sample_deck_slices[static_cast<size_t>(slot)].data(), count);
+    }
+}
+
 void MonkeysEarEngine::set_host_transport(double tempo, bool tempo_valid,
                                            double project_quarters,
                                            bool quarter_position_valid, bool playing) {
@@ -263,6 +284,7 @@ void MonkeysEarEngine::apply_macros() {
     sound_space_.set_controls(p.sound_space);
     sync_oscillator_morph_and_generator();
     update_pattern_sequencer();
+    update_sample_deck();
 }
 
 void MonkeysEarEngine::set_macro(MacroId id, float value) {
@@ -572,6 +594,14 @@ void MonkeysEarEngine::set_parameter_normalized(int id, float v) {
             case 256: p.pattern_quantize = v; update_pattern_sequencer(); return;
             case 257: p.pattern_gate = 0.10f + v * 0.90f; update_pattern_sequencer(); return;
             case 258: p.pattern_transpose = std::clamp(static_cast<int>(std::lround((v - 0.5f) * 24.0f)), -12, 12); update_pattern_sequencer(); return;
+            case 259: p.sample_deck_enabled = v >= 0.5f; update_sample_deck(); return;
+            case 260: p.sample_deck_trigger_slot = std::clamp(static_cast<int>(std::lround(v * 7.0f)), 0, 7); update_sample_deck(); return;
+            case 261: p.sample_deck_base_note = std::clamp(static_cast<int>(std::lround(v * 127.0f)), 0, 127); update_sample_deck(); return;
+            case 262: p.sample_deck_level = clamp(v, 0.0f, 1.0f) * 2.0f; update_sample_deck(); return;
+            case 263: { const float t = clamp(v, 0.0f, 1.0f); p.sample_deck_attack = t * t * 0.1f; update_sample_deck(); return; }
+            case 264: { const float t = clamp(v, 0.0f, 1.0f); p.sample_deck_release = t * t * 0.5f; update_sample_deck(); return; }
+            case 265: p.sample_deck_one_shot = v >= 0.5f; update_sample_deck(); return;
+            case 266: p.sample_deck_loop = v >= 0.5f; update_sample_deck(); return;
             default: return;
         }
     }
@@ -673,7 +703,24 @@ void MonkeysEarEngine::set_parameter_normalized(int id, float v) {
 }
 
 void MonkeysEarEngine::set_sample_deck_settings(const SampleDeckSettings& settings) {
-    sample_deck_.set_settings(settings);
+    // Deck behaviour lives in PresetData (single source of truth for recall);
+    // map the struct onto the preset fields and apply through the macro path
+    // so later apply_macros() calls cannot silently revert it.
+    auto& p = preset_manager_.mutable_current();
+    p.sample_deck_enabled = settings.enabled;
+    p.sample_deck_trigger_slot = clamp(settings.trigger_slot, 0, kSampleDeckSlots - 1);
+    p.sample_deck_base_note = clamp(settings.base_note, 0, 127);
+    p.sample_deck_level = clamp(settings.level, 0.0f, 2.0f);
+    p.sample_deck_attack = clamp(settings.attack_seconds, 0.0f, 0.1f);
+    p.sample_deck_release = clamp(settings.release_seconds, 0.0f, 0.5f);
+    p.sample_deck_one_shot = settings.one_shot;
+    p.sample_deck_loop = settings.loop_slices;
+    apply_macros();
+    // apply_macros preserves the deck's current routing flag; sync the
+    // caller's value through the direct deck API.
+    SampleDeckSettings merged = sample_deck_.settings();
+    merged.trigger_from_midi = settings.trigger_from_midi;
+    sample_deck_.set_settings(merged);
 }
 
 void MonkeysEarEngine::handle_midi_note_on(int note,float velocity,int channel,int note_id) {

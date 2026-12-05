@@ -181,6 +181,7 @@ private:
     void apply_macros();
     void update_lfo_clock();
     void update_pattern_sequencer();
+    void update_sample_deck();
     void apply_preset_direct(const PresetData& preset);
     void render_audio_span(const float* input_l, const float* input_r,
                            float* output_l, float* output_r,

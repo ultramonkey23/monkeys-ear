@@ -822,7 +822,7 @@ void test_arturia_class_midi_keyboard_notes() {
 
 void test_factory_projection_for_native_editor() {
     std::cout<<"[TEST] Shared Factory Snapshot / PLAY and EXPLORE State Consistency... ";
-    constexpr int N=259;
+    constexpr int N=267;
     std::array<float,N> params{};
     std::array<bool,N> covered{};
     for(int patch=0;patch<8;++patch) {
@@ -847,6 +847,7 @@ void test_factory_projection_for_native_editor() {
         assert(covered[178]&&covered[180]&&covered[188]&&covered[192]&&covered[198]&&covered[201]);
         assert(covered[202]&&covered[207]&&covered[214]&&covered[216]&&covered[221]&&covered[244]);
         for(int id=245;id<=258;++id) assert(covered[id]);
+        for(int id=259;id<=266;++id) assert(covered[id]);
         assert(!covered[79]&&!covered[80]&&!covered[81]&&!covered[172]&&!covered[173]);
         assert(std::abs(params[0]-p.macros[0])<1e-6f);
         assert(std::abs(params[163]-p.amp_sustain)<1e-6f);
@@ -874,6 +875,14 @@ void test_factory_projection_for_native_editor() {
     custom.pattern_quantize=0.75f;
     custom.pattern_gate=0.55f;
     custom.pattern_transpose=-5;
+    custom.sample_deck_enabled=true;
+    custom.sample_deck_trigger_slot=3;
+    custom.sample_deck_base_note=45;
+    custom.sample_deck_level=1.25f;
+    custom.sample_deck_attack=0.025f;
+    custom.sample_deck_release=0.18f;
+    custom.sample_deck_one_shot=false;
+    custom.sample_deck_loop=true;
     params.fill(.5f);covered.fill(false);
     ui::emit_preset_params(custom,[&](int id,float v){
         assert(id>=0&&id<N);
@@ -881,6 +890,7 @@ void test_factory_projection_for_native_editor() {
         params[id]=v;covered[id]=true;
     });
     for(int id=245;id<=258;++id) assert(covered[id]);
+    for(int id=259;id<=266;++id) assert(covered[id]);
     const PresetData rebuilt=ui::preset_from_params([&](int id){return params[id];},"G1,23,8");
     assert(rebuilt.vocal_expression.target.tuning.builtin==VocalBuiltinTuning::PhrygianDominant);
     assert(std::abs(rebuilt.vocal_expression.target.tuning.root_cents-500.0f)<1e-4f);
@@ -896,6 +906,14 @@ void test_factory_projection_for_native_editor() {
     assert(std::abs(rebuilt.pattern_quantize-0.75f)<1e-4f);
     assert(std::abs(rebuilt.pattern_gate-0.55f)<1e-4f);
     assert(rebuilt.pattern_transpose==-5);
+    assert(rebuilt.sample_deck_enabled);
+    assert(rebuilt.sample_deck_trigger_slot==3);
+    assert(rebuilt.sample_deck_base_note==45);
+    assert(std::abs(rebuilt.sample_deck_level-1.25f)<1e-4f);
+    assert(std::abs(rebuilt.sample_deck_attack-0.025f)<1e-4f);
+    assert(std::abs(rebuilt.sample_deck_release-0.18f)<1e-4f);
+    assert(!rebuilt.sample_deck_one_shot);
+    assert(rebuilt.sample_deck_loop);
     assert(rebuilt.growth_snapshot=="G1,23,8");
     std::array<float,N> re_params{};
     std::array<bool,N> re_covered{};

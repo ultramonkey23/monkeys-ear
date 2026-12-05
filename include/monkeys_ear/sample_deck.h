@@ -76,6 +76,7 @@ struct SampleSlot {
     int root_note = 60;
     std::array<SampleSlice, kSampleDeckSlices> slices{};
     int slice_count = 0;
+    bool map_explicit = false; // user/preset chop map survives content loads
     bool valid = false;
 };
 
@@ -163,25 +164,31 @@ public:
         s.frame_count = count;
         s.source_rate = source_rate;
         s.root_note = std::clamp(root_note, 0, 127);
-        s.slices[0].start_frame = 0;
-        s.slices[0].end_frame = static_cast<std::uint32_t>(count);
-        s.slice_count = 1;
+        if (!s.map_explicit) {
+            s.slices[0].start_frame = 0;
+            s.slices[0].end_frame = static_cast<std::uint32_t>(count);
+            s.slice_count = 1;
+        }
         s.valid = true;
         return true;
     }
 
     // Transactional slice-map commit for chopping captured/loaded audio.
+    // Transactional slice-map commit. The map is a property of the slot and
+    // may arrive before content (preset recall); bounds validate against the
+    // slot capacity here and against loaded content at trigger time. A new
+    // map replaces the previous one atomically and survives later content
+    // loads; captures always start with a fresh whole-slot map.
     bool set_slices(int slot, const SampleSlice* slices, int count) {
         if (slot < 0 || slot >= kSampleDeckSlots || slices == nullptr) return false;
         if (count < 1 || count > kSampleDeckSlices) return false;
-        const SampleSlot& s = slots_[slot];
-        if (!s.valid) return false;
         for (int i = 0; i < count; ++i) {
             if (slices[i].start_frame >= slices[i].end_frame) return false;
-            if (slices[i].end_frame > s.frame_count) return false;
+            if (slices[i].end_frame > kSampleSlotMaxFrames) return false;
         }
         for (int i = 0; i < count; ++i) slots_[slot].slices[static_cast<std::size_t>(i)] = slices[i];
         slots_[slot].slice_count = count;
+        slots_[slot].map_explicit = true;
         return true;
     }
 
@@ -291,6 +298,7 @@ public:
         if (!s.valid || slice >= s.slice_count) return false;
         if (capturing_ && capture_slot_ == slot) return false;
         if (s.slices[slice].start_frame >= s.slices[slice].end_frame) return false;
+        if (s.slices[slice].end_frame > s.frame_count) return false; // content bound at trigger
 
         SampleVoice* v = nullptr;
         for (auto& candidate : voices_) {
@@ -415,6 +423,7 @@ public:
         s.slices[0].start_frame = 0;
         s.slices[0].end_frame = static_cast<std::uint32_t>(captured);
         s.slice_count = 1;
+        s.map_explicit = false; // fresh performance: whole-slot map
         s.valid = true;
     }
 

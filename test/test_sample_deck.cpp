@@ -3,10 +3,12 @@
 #endif
 #include "monkeys_ear/sample_deck.h"
 #include "monkeys_ear/wav_writer.h"
+#include "vst3/preset_param_snapshot.h"
 #ifdef MONKEYS_EAR_SAMPLE_INTEGRATION
 #include "monkeys_ear/engine.h"
 #endif
 
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -158,15 +160,26 @@ void test_slices() {
     const float out = deck.process_sample(0.0f);
     assert(std::abs(out - frames[1024]) < 1e-4f);
 
-    // Invalid slice maps are rejected transactionally.
+    // Invalid slice maps are rejected transactionally at set time against the
+    // slot capacity; content overflow is refused at trigger time instead.
     monkeys_ear::SampleSlice bad[1];
     bad[0].start_frame = 100;
     bad[0].end_frame = 50;
     assert(!deck.set_slices(0, bad, 1));
     bad[0].start_frame = 0;
-    bad[0].end_frame = 99999;
+    bad[0].end_frame = monkeys_ear::kSampleSlotMaxFrames + 1;
     assert(!deck.set_slices(0, bad, 1));
     assert(deck.slot(0).slice_count == 2); // unchanged
+
+    // A map past the current content still commits (maps may precede content),
+    // but triggers into the dead range are refused without new voices.
+    bad[0].start_frame = 0;
+    bad[0].end_frame = 99999;
+    assert(deck.set_slices(0, bad, 1));
+    assert(deck.slot(0).slice_count == 1);
+    const auto voices_before = deck.active_voices();
+    assert(!deck.trigger_note(60, 1.0f, 6));
+    assert(deck.active_voices() == voices_before);
 }
 
 void test_transactional_rejection() {
@@ -327,7 +340,166 @@ void test_engine_integration() {
     engine.handle_midi_note_on(64, 1.0f, 0, 2);
     assert(engine.sample_deck().active_voices() == 0);
 }
+
+void test_engine_preset_recall() {
+    using namespace monkeys_ear;
+    MonkeysEarEngine engine;
+    engine.init(48000.0f, 256);
+
+    PresetData p;
+    p.sample_deck_enabled = true;
+    p.sample_deck_trigger_slot = 2;
+    p.sample_deck_base_note = 60;
+    p.sample_deck_level = 1.5f;
+    p.sample_deck_attack = 0.0f;
+    p.sample_deck_release = 0.005f;
+    p.sample_deck_one_shot = true;
+    p.sample_deck_loop = false;
+    p.sample_deck_slice_counts[2] = 1;
+    p.sample_deck_slices[2][0] = {0, 512};
+    engine.load_preset(p);
+
+    auto& deck = engine.sample_deck();
+    assert(deck.settings().enabled);
+    assert(deck.settings().trigger_slot == 2);
+    assert(deck.settings().base_note == 60);
+    assert(std::fabs(deck.settings().level - 1.5f) < 1e-5f);
+    assert(deck.settings().one_shot);
+    assert(!deck.settings().loop_slices);
+
+    std::vector<float> frames(512, 0.5f);
+    assert(deck.load_frames(2, frames.data(), frames.size(), 48000.0, 60));
+    // Recalled chop maps survive content loads (explicit-map policy).
+    assert(deck.slot(2).slice_count == 1);
+    assert(deck.slot(2).slices[0].end_frame == 512);
+
+    engine.handle_midi_note_on(60, 1.0f, 0, 7);
+    assert(deck.active_voices() == 1);
+    std::vector<float> out_l(256, 0.0f);
+    std::vector<float> out_r(256, 0.0f);
+    engine.process_block(nullptr, nullptr, out_l.data(), out_r.data(), 256);
+    float peak = 0.0f;
+    for (std::size_t i = 0; i < 256; ++i) {
+        assert(std::isfinite(out_l[i]));
+        peak = std::max(peak, std::fabs(out_l[i]));
+    }
+    assert(peak > 1e-4f); // recalled deck state carried into DSP
+
+    // A recalled disabled deck must not open new voices in the MIDI path.
+    PresetData off;
+    engine.load_preset(off);
+    assert(!engine.sample_deck().settings().enabled);
+    const auto voices_before = engine.sample_deck().active_voices();
+    engine.handle_midi_note_on(60, 1.0f, 0, 8);
+    assert(engine.sample_deck().active_voices() == voices_before);
+}
 #endif
+
+void test_preset_state_recall() {
+    using namespace monkeys_ear;
+    PresetData a;
+    a.sample_deck_enabled = true;
+    a.sample_deck_trigger_slot = 3;
+    a.sample_deck_base_note = 48;
+    a.sample_deck_level = 1.75f;
+    a.sample_deck_attack = 0.05f;
+    a.sample_deck_release = 0.3f;
+    a.sample_deck_one_shot = false;
+    a.sample_deck_loop = true;
+    a.sample_deck_slice_counts[3] = 2;
+    a.sample_deck_slices[3][0] = {0, 1000};
+    a.sample_deck_slices[3][1] = {1000, 2500};
+
+    PresetData fresh;
+    assert(fresh.deserialize(a.serialize()));
+    assert(fresh.sample_deck_enabled);
+    assert(fresh.sample_deck_trigger_slot == 3);
+    assert(fresh.sample_deck_base_note == 48);
+    assert(std::fabs(fresh.sample_deck_level - 1.75f) < 1e-5f);
+    assert(std::fabs(fresh.sample_deck_attack - 0.05f) < 1e-5f);
+    assert(std::fabs(fresh.sample_deck_release - 0.3f) < 1e-5f);
+    assert(!fresh.sample_deck_one_shot);
+    assert(fresh.sample_deck_loop);
+    assert(fresh.sample_deck_slice_counts[3] == 2);
+    assert(fresh.sample_deck_slices[3][0].start_frame == 0 &&
+           fresh.sample_deck_slices[3][0].end_frame == 1000);
+    assert(fresh.sample_deck_slices[3][1].start_frame == 1000 &&
+           fresh.sample_deck_slices[3][1].end_frame == 2500);
+
+    // Legacy patch without SD_ keys must neutralize a reused instance.
+    PresetData reused = a;
+    assert(reused.deserialize("NAME=old\n"));
+    assert(!reused.sample_deck_enabled);
+    assert(reused.sample_deck_trigger_slot == 0);
+    assert(reused.sample_deck_base_note == 60);
+    assert(reused.sample_deck_one_shot);
+    assert(!reused.sample_deck_loop);
+    assert(reused.sample_deck_slice_counts[3] == 0);
+
+    // Malformed SD_ scalars fall back to neutral; out-of-range clamps.
+    PresetData c;
+    assert(c.deserialize("SD_SLOT=9\nSD_BASE_NOTE=999\nSD_LEVEL=99\nSD_ATTACK=9\n"
+                         "SD_RELEASE=9\nSD_ONE_SHOT=x\nSD_LOOP=-4\n"));
+    assert(c.sample_deck_trigger_slot == kSampleDeckSlots - 1);
+    assert(c.sample_deck_base_note == 127);
+    assert(std::fabs(c.sample_deck_level - 2.0f) < 1e-6f);
+    assert(std::fabs(c.sample_deck_attack - 0.1f) < 1e-6f);
+    assert(std::fabs(c.sample_deck_release - 0.5f) < 1e-6f);
+    assert(c.sample_deck_one_shot);
+    assert(!c.sample_deck_loop);
+
+    // Chop maps are transactional: any malformed pair rejects the whole map.
+    PresetData m;
+    assert(m.deserialize("SD_MAP_2=0:100,abc:200\n"));
+    assert(m.sample_deck_slice_counts[2] == 0);
+    assert(m.deserialize("SD_MAP_2=500:100\n"));
+    assert(m.sample_deck_slice_counts[2] == 0);
+    assert(m.deserialize("SD_MAP_2=0:99999999\n"));
+    assert(m.sample_deck_slice_counts[2] == 0);
+    assert(m.deserialize("SD_MAP_2=0:100,100:200\n"));
+    assert(m.sample_deck_slice_counts[2] == 2);
+    assert(m.sample_deck_slices[2][1].start_frame == 100 &&
+           m.sample_deck_slices[2][1].end_frame == 200);
+}
+
+void test_param_snapshot_round_trip() {
+    using namespace monkeys_ear;
+    PresetData a;
+    a.sample_deck_enabled = true;
+    a.sample_deck_trigger_slot = 5;
+    a.sample_deck_base_note = 36;
+    a.sample_deck_level = 1.25f;
+    a.sample_deck_attack = 0.02f;
+    a.sample_deck_release = 0.25f;
+    a.sample_deck_one_shot = false;
+    a.sample_deck_loop = true;
+
+    std::array<float, 267> norm{};
+    norm.fill(0.0f);
+    ui::emit_preset_params(a, [&](int id, float value) {
+        if (id >= 0 && id < static_cast<int>(norm.size())) norm[static_cast<std::size_t>(id)] = value;
+    });
+    PresetData b = ui::preset_from_params([&](int id) {
+        return norm[static_cast<std::size_t>(id)];
+    });
+    assert(b.sample_deck_enabled);
+    assert(b.sample_deck_trigger_slot == 5);
+    assert(b.sample_deck_base_note == 36);
+    assert(std::fabs(b.sample_deck_level - 1.25f) < 1e-4f);
+    assert(std::fabs(b.sample_deck_attack - 0.02f) < 1e-4f);
+    assert(std::fabs(b.sample_deck_release - 0.25f) < 1e-4f);
+    assert(!b.sample_deck_one_shot);
+    assert(b.sample_deck_loop);
+
+    // Out-of-range host values clamp instead of corrupting deck state.
+    PresetData c = ui::preset_from_params([&](int id) {
+        if (id == 262) return 2.0f;
+        if (id == 263) return -1.0f;
+        return norm[static_cast<std::size_t>(id)];
+    });
+    assert(std::fabs(c.sample_deck_level - 2.0f) < 1e-6f);
+    assert(c.sample_deck_attack == 0.0f);
+}
 
 } // namespace
 
@@ -374,7 +546,10 @@ int main() {
     test_zero_allocation_process();
 #ifdef MONKEYS_EAR_SAMPLE_INTEGRATION
     test_engine_integration();
+    test_engine_preset_recall();
 #endif
+    test_preset_state_recall();
+    test_param_snapshot_round_trip();
     std::printf("sample deck probes passed\n");
     return 0;
 }

@@ -181,6 +181,23 @@ std::string PresetData::serialize() const {
        <<"\nPAT_QUANT="<<pattern_quantize
        <<"\nPAT_GATE="<<pattern_gate
        <<"\nPAT_TRANSPOSE="<<pattern_transpose;
+    oss <<"\nSD_ENABLED="<<(sample_deck_enabled?1:0)
+       <<"\nSD_SLOT="<<sample_deck_trigger_slot
+       <<"\nSD_BASE_NOTE="<<sample_deck_base_note
+       <<"\nSD_LEVEL="<<sample_deck_level
+       <<"\nSD_ATTACK="<<sample_deck_attack
+       <<"\nSD_RELEASE="<<sample_deck_release
+       <<"\nSD_ONE_SHOT="<<(sample_deck_one_shot?1:0)
+       <<"\nSD_LOOP="<<(sample_deck_loop?1:0);
+    for (int s = 0; s < kSampleDeckSlots; ++s) {
+        if (sample_deck_slice_counts[static_cast<size_t>(s)] <= 0) continue;
+        oss << "\nSD_MAP_" << s << "=";
+        for (int i = 0; i < sample_deck_slice_counts[static_cast<size_t>(s)]; ++i) {
+            if (i) oss << ",";
+            const auto& sl = sample_deck_slices[static_cast<size_t>(s)][static_cast<size_t>(i)];
+            oss << sl.start_frame << ":" << sl.end_frame;
+        }
+    }
     for (size_t i = 0; i < 8; ++i) {
         oss << "\nGEN_H" << (i + 1) << "=" << gen_harmonics[i];
     }
@@ -192,10 +209,75 @@ std::string PresetData::serialize() const {
     return oss.str();
 }
 
+namespace {
+// Bounded no-throw SD_ scalar parses: malformed values fall back to defaults
+// instead of throwing through a host state callback.
+int sd_parse_int(const std::string& text, int lo, int hi, int fallback) {
+    char* end = nullptr;
+    const long v = std::strtol(text.c_str(), &end, 10);
+    if (end == text.c_str()) return fallback;
+    return clamp(static_cast<int>(v), lo, hi);
+}
+
+float sd_parse_float(const std::string& text, float lo, float hi, float fallback) {
+    char* end = nullptr;
+    const float v = std::strtof(text.c_str(), &end);
+    if (end == text.c_str() || !sample_finite(v)) return fallback;
+    return clamp(v, lo, hi);
+}
+
+// Bounded no-throw chop-map parse: any malformed pair rejects the whole map
+// (no partial silent state), then the caller commits atomically.
+bool sd_parse_map(const std::string& value,
+                  std::array<SampleSlice, kSampleDeckSlices>& out, int& count) {
+    std::array<SampleSlice, kSampleDeckSlices> parsed{};
+    int n = 0;
+    std::size_t pos = 0;
+    while (pos < value.size()) {
+        if (n >= kSampleDeckSlices) return false;
+        const std::size_t colon = value.find(':', pos);
+        if (colon == std::string::npos || colon == pos) return false;
+        const std::size_t comma = value.find(',', colon + 1);
+        const std::size_t endpos = (comma == std::string::npos) ? value.size() : comma;
+        if (endpos <= colon + 1) return false;
+        const std::string token_a = value.substr(pos, colon - pos);
+        const std::string token_b = value.substr(colon + 1, endpos - colon - 1);
+        char* end_a = nullptr;
+        char* end_b = nullptr;
+        const long start = std::strtol(token_a.c_str(), &end_a, 10);
+        const long stop = std::strtol(token_b.c_str(), &end_b, 10);
+        if (end_a != token_a.c_str() + token_a.size()) return false;
+        if (end_b != token_b.c_str() + token_b.size()) return false;
+        if (start < 0 || stop < 0) return false;
+        if (start >= stop || static_cast<std::size_t>(stop) > kSampleSlotMaxFrames) return false;
+        parsed[static_cast<size_t>(n)].start_frame = static_cast<std::uint32_t>(start);
+        parsed[static_cast<size_t>(n)].end_frame = static_cast<std::uint32_t>(stop);
+        ++n;
+        pos = endpos + 1;
+    }
+    if (n == 0) return false;
+    out = parsed;
+    count = n;
+    return true;
+}
+} // namespace
+
 bool PresetData::deserialize(const std::string& data) {
     // Legacy patches do not carry a graph. Never inherit a previous patch's
     // topology when deserializing into a reused PresetData instance.
     growth_snapshot.clear();
+    // Legacy patches carry no SampleDeck keys either: reset to neutral so a
+    // reused instance can never leak the previous patch's deck state.
+    sample_deck_enabled = false;
+    sample_deck_trigger_slot = 0;
+    sample_deck_base_note = 60;
+    sample_deck_level = 1.0f;
+    sample_deck_attack = 0.002f;
+    sample_deck_release = 0.008f;
+    sample_deck_one_shot = true;
+    sample_deck_loop = false;
+    sample_deck_slice_counts = {};
+    sample_deck_slices = {};
     std::istringstream iss(data);
     std::string line;
     while (std::getline(iss, line)) {
@@ -296,6 +378,22 @@ bool PresetData::deserialize(const std::string& data) {
         else if (key == "PAT_QUANT") pattern_quantize=clamp(std::stof(val_str),0.0f,1.0f);
         else if (key == "PAT_GATE") pattern_gate=clamp(std::stof(val_str),0.1f,1.0f);
         else if (key == "PAT_TRANSPOSE") pattern_transpose=clamp(std::stoi(val_str),-12,12);
+        else if (key == "SD_ENABLED") sample_deck_enabled = sd_parse_int(val_str, 0, 1, 0) != 0;
+        else if (key == "SD_SLOT") sample_deck_trigger_slot = sd_parse_int(val_str, 0, kSampleDeckSlots - 1, 0);
+        else if (key == "SD_BASE_NOTE") sample_deck_base_note = sd_parse_int(val_str, 0, 127, 60);
+        else if (key == "SD_LEVEL") sample_deck_level = sd_parse_float(val_str, 0.0f, 2.0f, 1.0f);
+        else if (key == "SD_ATTACK") sample_deck_attack = sd_parse_float(val_str, 0.0f, 0.1f, 0.002f);
+        else if (key == "SD_RELEASE") sample_deck_release = sd_parse_float(val_str, 0.0f, 0.5f, 0.008f);
+        else if (key == "SD_ONE_SHOT") sample_deck_one_shot = sd_parse_int(val_str, 0, 1, 1) != 0;
+        else if (key == "SD_LOOP") sample_deck_loop = sd_parse_int(val_str, 0, 1, 0) != 0;
+        else if (key.rfind("SD_MAP_", 0) == 0 && key.size() == 8) {
+            const int s = key[7] - '0';
+            if (s >= 0 && s < kSampleDeckSlots) {
+                int parsed_count = 0;
+                if (sd_parse_map(val_str, sample_deck_slices[static_cast<size_t>(s)], parsed_count))
+                    sample_deck_slice_counts[static_cast<size_t>(s)] = parsed_count;
+            }
+        }
         else if (key.rfind("GEN_H",0)==0 && key.size()==6) {
             int h = key[5] - '1';
             if (h >= 0 && h < 8) gen_harmonics[static_cast<size_t>(h)] = clamp(std::stof(val_str), 0.0f, 1.0f);

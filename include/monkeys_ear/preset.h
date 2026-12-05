@@ -4,6 +4,7 @@
 #include "monkeys_ear/sound_space.h"
 #include "monkeys_ear/audio_input.h"
 #include "monkeys_ear/tube_rack.h"
+#include "monkeys_ear/sample_deck.h"
 #include <string>
 #include <array>
 #include <cstring>
@@ -196,6 +197,20 @@ struct PresetData {
     float pattern_quantize = 1.0f; // 0..1 non-destructive quantization strength
     float pattern_gate = 0.65f;    // 0.1..1.0 note gate ratio
     int pattern_transpose = 0;     // -12..+12 semitones
+
+    // Wave 3 SampleDeck behavior + chop-map recall (params 259..266). Legacy
+    // patches serialize neither key and stay exactly neutral (deck disabled).
+    // Slot sample content is never serialized: behavior and slice maps only.
+    bool sample_deck_enabled = false;
+    int sample_deck_trigger_slot = 0;   // 0..7
+    int sample_deck_base_note = 60;     // 0..127
+    float sample_deck_level = 1.0f;     // 0..2
+    float sample_deck_attack = 0.002f;  // 0..0.1 s
+    float sample_deck_release = 0.008f; // 0..0.5 s
+    bool sample_deck_one_shot = true;
+    bool sample_deck_loop = false;
+    std::array<int, kSampleDeckSlots> sample_deck_slice_counts{};
+    std::array<std::array<SampleSlice, kSampleDeckSlices>, kSampleDeckSlots> sample_deck_slices{};
 
     // Frozen developmental topology. Empty for legacy presets.
     // Encoded offline; never parsed in the sample callback.

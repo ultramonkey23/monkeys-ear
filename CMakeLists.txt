@@ -97,6 +97,7 @@ target_link_libraries(monkeys_ear_stem_render PRIVATE monkeys_ear_core)
 add_executable(monkeys_ear_sample_deck_probe test/test_sample_deck.cpp)
 monkeys_ear_test_target(monkeys_ear_sample_deck_probe)
 target_link_libraries(monkeys_ear_sample_deck_probe PRIVATE monkeys_ear_core)
+target_include_directories(monkeys_ear_sample_deck_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(monkeys_ear_sample_deck_probe PRIVATE
     MONKEYS_EAR_SAMPLE_INTEGRATION=1)
 

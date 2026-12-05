@@ -191,6 +191,15 @@ void emit_preset_params(const PresetData& p,Emit&& emit){
     put(256, clamp(p.pattern_quantize, 0.0f, 1.0f));
     put(257, clamp((p.pattern_gate - 0.10f) / 0.90f, 0.0f, 1.0f));
     put(258, clamp(static_cast<float>(std::clamp(p.pattern_transpose, -12, 12)) / 24.0f + 0.5f, 0.0f, 1.0f));
+    put(259, p.sample_deck_enabled ? 1.0f : 0.0f);
+    put(260, static_cast<float>(std::clamp(p.sample_deck_trigger_slot, 0, kSampleDeckSlots - 1)) /
+                 static_cast<float>(kSampleDeckSlots - 1));
+    put(261, static_cast<float>(std::clamp(p.sample_deck_base_note, 0, 127)) / 127.0f);
+    put(262, clamp(p.sample_deck_level, 0.0f, 2.0f) * 0.5f);
+    put(263, std::sqrt(clamp(p.sample_deck_attack, 0.0f, 0.1f) / 0.1f));
+    put(264, std::sqrt(clamp(p.sample_deck_release, 0.0f, 0.5f) / 0.5f));
+    put(265, p.sample_deck_one_shot ? 1.0f : 0.0f);
+    put(266, p.sample_deck_loop ? 1.0f : 0.0f);
 }
 
 template <class ReadParam>
@@ -381,6 +390,17 @@ inline PresetData preset_from_params(ReadParam&& get, const std::string& growth_
     p.pattern_quantize = clamp(get(256), 0.0f, 1.0f);
     p.pattern_gate = 0.10f + clamp(get(257), 0.0f, 1.0f) * 0.90f;
     p.pattern_transpose = std::clamp(static_cast<int>(std::lround((clamp(get(258), 0.0f, 1.0f) - 0.5f) * 24.0f)), -12, 12);
+    p.sample_deck_enabled = get(259) >= 0.5f;
+    p.sample_deck_trigger_slot = std::clamp(
+        static_cast<int>(std::lround(clamp(get(260), 0.0f, 1.0f) * static_cast<float>(kSampleDeckSlots - 1))),
+        0, kSampleDeckSlots - 1);
+    p.sample_deck_base_note = std::clamp(
+        static_cast<int>(std::lround(clamp(get(261), 0.0f, 1.0f) * 127.0f)), 0, 127);
+    p.sample_deck_level = clamp(get(262), 0.0f, 1.0f) * 2.0f;
+    { const float v = clamp(get(263), 0.0f, 1.0f); p.sample_deck_attack = v * v * 0.1f; }
+    { const float v = clamp(get(264), 0.0f, 1.0f); p.sample_deck_release = v * v * 0.5f; }
+    p.sample_deck_one_shot = get(265) >= 0.5f;
+    p.sample_deck_loop = get(266) >= 0.5f;
     return p;
 }
 
