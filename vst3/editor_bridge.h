@@ -14,6 +14,10 @@ public:
     virtual ~IMonkeysEarEditorBridge() = default;
     virtual std::string get_growth_snapshot() const = 0;
     virtual void set_growth_snapshot(const std::string& snapshot, bool active) = 0;
+    // Deck chop-map side channel (SD_MAP grammar from PresetData). Defaults
+    // keep non-map editors source-compatible; the VST3 controller overrides.
+    virtual std::string get_sample_deck_maps() const { return std::string{}; }
+    virtual void set_sample_deck_maps(const std::string& /*maps*/) {}
     virtual int get_sequencer_step() const = 0;
     virtual void release_bridge_ref() noexcept = 0;
 };

@@ -180,7 +180,16 @@ public:
     // map replaces the previous one atomically and survives later content
     // loads; captures always start with a fresh whole-slot map.
     bool set_slices(int slot, const SampleSlice* slices, int count) {
-        if (slot < 0 || slot >= kSampleDeckSlots || slices == nullptr) return false;
+        if (slot < 0 || slot >= kSampleDeckSlots) return false;
+        if (count == 0) { // explicit reset to the whole-slot map
+            SampleSlot& s = slots_[slot];
+            s.slices[0].start_frame = 0;
+            s.slices[0].end_frame = s.frame_count;
+            s.slice_count = 1;
+            s.map_explicit = false;
+            return true;
+        }
+        if (slices == nullptr) return false;
         if (count < 1 || count > kSampleDeckSlices) return false;
         for (int i = 0; i < count; ++i) {
             if (slices[i].start_frame >= slices[i].end_frame) return false;

@@ -63,7 +63,7 @@ static int32 unit_for_parameter(int32 id){
     return 0;
 }
 static constexpr uint32 kStateMagic = 0x4D453032u; // ME02
-static constexpr uint32 kStateVersion = 10u;
+static constexpr uint32 kStateVersion = 11u;
 
 static const TUID kMonkeysEarLivePeer_iid = INLINE_UID(
     0x4D6F6E6B, 0x65794561, 0x72506565, 0x724C6976
@@ -122,6 +122,32 @@ struct SharedPluginState {
     std::string read_growth_snapshot() {
         std::lock_guard<std::mutex> lock(growth_mu);
         return growth_snapshot;
+    }
+
+    // Deck chop-map side channel (8x32 slice pairs cannot ride the float
+    // param stream). Double-buffered for lock-free audio-thread reads; the
+    // mutex-guarded snapshot serves the controller/editor and getState.
+    std::mutex deck_maps_mu{};
+    std::string deck_maps_snapshot{};
+    std::array<std::string, 2> deck_map_slots{};
+    std::atomic<int> deck_maps_active_slot{0};
+    std::atomic<bool> deck_maps_pending{false};
+
+    void stage_deck_maps(const std::string& text, bool pending = true) {
+        const std::string safe = text.size() <= 16384 ? text : std::string{};
+        {
+            std::lock_guard<std::mutex> lock(deck_maps_mu);
+            deck_maps_snapshot = safe;
+        }
+        const int next_slot = 1 - deck_maps_active_slot.load(std::memory_order_acquire);
+        deck_map_slots[static_cast<size_t>(next_slot)] = safe;
+        deck_maps_active_slot.store(next_slot, std::memory_order_release);
+        if (pending) deck_maps_pending.store(true, std::memory_order_release);
+    }
+
+    std::string read_deck_maps() {
+        std::lock_guard<std::mutex> lock(deck_maps_mu);
+        return deck_maps_snapshot;
     }
 
     SharedPluginState(bool is_fx = false) {
@@ -269,6 +295,15 @@ static tresult write_plugin_state(IBStream* stream, const std::shared_ptr<Shared
     if (has_growth && snap_len > 0) {
         if (!stream_write(stream, const_cast<char*>(snap.data()), static_cast<int32>(snap_len))) return kInternalError;
     }
+    // v11: deck chop-map side channel (SD_MAP grammar). A map-less deck still
+    // writes the channel empty so recalls neutralize stale maps.
+    const std::string maps = state->read_deck_maps();
+    uint8_t has_maps = maps.empty() ? 0u : 1u;
+    uint32_t maps_len = static_cast<uint32_t>(std::min<size_t>(maps.size(), 16384u));
+    if (!stream_write(stream, &has_maps, 1) || !stream_write(stream, &maps_len, 4)) return kInternalError;
+    if (has_maps && maps_len > 0) {
+        if (!stream_write(stream, const_cast<char*>(maps.data()), static_cast<int32>(maps_len))) return kInternalError;
+    }
     return kResultOk;
 }
 static tresult read_plugin_state(IBStream* stream, const std::shared_ptr<SharedPluginState>& state) {
@@ -306,12 +341,25 @@ static tresult read_plugin_state(IBStream* stream, const std::shared_ptr<SharedP
             has_restored_growth = true;
         }
     }
+    std::string restored_maps{};
+    if (version >= 11u) {
+        uint8_t has_m = 0;
+        uint32_t maps_len = 0;
+        if (!stream_read(stream, &has_m, 1) || !stream_read(stream, &maps_len, 4)) return kInternalError;
+        if (maps_len > 16384u) return kResultFalse;
+        if (has_m != 0 && maps_len > 0) {
+            restored_maps.resize(maps_len);
+            if (!stream_read(stream, restored_maps.data(), static_cast<int32>(maps_len))) return kInternalError;
+        }
+    }
     values[172]=0.0f; // never restore a physical pedal as pressed
     for(int i=0;i<kNumParams;++i){
         state->params[i].store(values[i],std::memory_order_relaxed);
         state->dirty[i].store(true,std::memory_order_relaxed);
     }
     state->stage_growth_snapshot(restored_growth, has_restored_growth);
+    // Pre-v11 streams carry no maps: stage empty so stale maps neutralize.
+    state->stage_deck_maps(restored_maps);
     return kResultOk;
 }
 
@@ -491,6 +539,8 @@ public:
     }
 
     tresult SMTG_STDCALL getState(IBStream* stream) override {
+        // Chop maps reach the engine through stage_deck_maps (bridge/restore),
+        // which keeps the state-side snapshot current for host saves.
         return write_plugin_state(stream,state_);
     }
 
@@ -585,6 +635,12 @@ public:
                 engine_.apply_growth_lineage_rt(
                     state_->growth_slots[static_cast<size_t>(slot)],
                     state_->growth_enabled_slots[static_cast<size_t>(slot)]);
+            }
+            if(state_->deck_maps_pending.exchange(false, std::memory_order_acq_rel)) {
+                const int slot = state_->deck_maps_active_slot.load(std::memory_order_acquire);
+                const std::string& maps =
+                    state_->deck_map_slots[static_cast<size_t>(slot)];
+                engine_.apply_sample_deck_maps(maps.data(), maps.size());
             }
         }
 
@@ -893,6 +949,16 @@ public:
         std::lock_guard<std::mutex> lock(peer_mu_);
         if (auto peer = connected_component_state_.lock()) {
             peer->stage_growth_snapshot(snapshot, active);
+        }
+    }
+    std::string get_sample_deck_maps() const override {
+        return state_ ? state_->read_deck_maps() : std::string{};
+    }
+    void set_sample_deck_maps(const std::string& maps) override {
+        if (state_) state_->stage_deck_maps(maps);
+        std::lock_guard<std::mutex> lock(peer_mu_);
+        if (auto peer = connected_component_state_.lock()) {
+            peer->stage_deck_maps(maps);
         }
     }
     int get_sequencer_step() const override {

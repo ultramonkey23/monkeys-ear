@@ -84,6 +84,10 @@ public:
     SampleDeck& sample_deck() noexcept { return sample_deck_; }
     const SampleDeck& sample_deck() const noexcept { return sample_deck_; }
     void set_sample_deck_settings(const SampleDeckSettings& settings);
+    // Deck chop-map side channel (VST3 state restore / editor bridge). The
+    // parse is fixed-buffer only, so this is safe from the audio thread when
+    // a host snapshot is replayed there.
+    void apply_sample_deck_maps(const char* text, size_t len);
 
     void set_master_gain_db(float db);
     void set_waveform(Waveform wf);

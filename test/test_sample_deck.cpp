@@ -392,6 +392,13 @@ void test_engine_preset_recall() {
     const auto voices_before = engine.sample_deck().active_voices();
     engine.handle_midi_note_on(60, 1.0f, 0, 8);
     assert(engine.sample_deck().active_voices() == voices_before);
+
+    // The VST3 chop-map side channel lands on the same deck map path.
+    const std::string side = "\nSD_MAP_2=0:256\n";
+    engine.apply_sample_deck_maps(side.data(), side.size());
+    assert(engine.sample_deck().slot(2).slice_count == 1);
+    assert(engine.sample_deck().slot(2).slices[0].end_frame == 256);
+    assert(engine.sample_deck().slot(2).map_explicit);
 }
 #endif
 
@@ -460,6 +467,32 @@ void test_preset_state_recall() {
     assert(m.sample_deck_slice_counts[2] == 2);
     assert(m.sample_deck_slices[2][1].start_frame == 100 &&
            m.sample_deck_slices[2][1].end_frame == 200);
+
+    // Deck-map side-channel codec: exact round trip.
+    PresetData codec_src;
+    codec_src.sample_deck_slice_counts[2] = 2;
+    codec_src.sample_deck_slices[2][0] = {0, 256};
+    codec_src.sample_deck_slices[2][1] = {256, 700};
+    codec_src.sample_deck_slice_counts[7] = 1;
+    codec_src.sample_deck_slices[7][0] = {10, 20};
+    const std::string codec = codec_src.serialize_deck_maps();
+    PresetData codec_out;
+    codec_out.apply_deck_maps(codec.data(), codec.size());
+    assert(codec_out.sample_deck_slice_counts[2] == 2);
+    assert(codec_out.sample_deck_slices[2][0].start_frame == 0 &&
+           codec_out.sample_deck_slices[2][0].end_frame == 256);
+    assert(codec_out.sample_deck_slices[2][1].start_frame == 256 &&
+           codec_out.sample_deck_slices[2][1].end_frame == 700);
+    assert(codec_out.sample_deck_slice_counts[7] == 1);
+
+    // Line-transactional like deserialize: a malformed pair rejects only its
+    // own slot's map, and an empty side channel neutralizes everything.
+    const std::string mixed = "\nSD_MAP_2=0:256,bad:700\nSD_MAP_7=10:20\n";
+    codec_out.apply_deck_maps(mixed.data(), mixed.size());
+    assert(codec_out.sample_deck_slice_counts[2] == 0);
+    assert(codec_out.sample_deck_slice_counts[7] == 1);
+    codec_out.apply_deck_maps("", 0);
+    assert(codec_out.sample_deck_slice_counts[7] == 0);
 }
 
 void test_param_snapshot_round_trip() {

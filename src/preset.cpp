@@ -2,6 +2,7 @@
 #include <sstream>
 #include <iomanip>
 #include <cstdio>
+#include <cstring>
 
 namespace monkeys_ear {
 
@@ -769,6 +770,83 @@ PresetData PresetManager::create_glass_chamber() {
     p.filter_attack=.22f;p.filter_release=1.8f;
     p.master_gain_db=-1.5f;
     return p;
+}
+
+std::string PresetData::serialize_deck_maps() const {
+    std::ostringstream oss;
+    for (int s = 0; s < kSampleDeckSlots; ++s) {
+        const int count = sample_deck_slice_counts[static_cast<size_t>(s)];
+        if (count <= 0) continue;
+        oss << "\nSD_MAP_" << s << "=";
+        for (int i = 0; i < count; ++i) {
+            if (i) oss << ",";
+            const auto& sl = sample_deck_slices[static_cast<size_t>(s)][static_cast<size_t>(i)];
+            oss << sl.start_frame << ":" << sl.end_frame;
+        }
+    }
+    return oss.str();
+}
+
+void PresetData::apply_deck_maps(const char* text, size_t len) {
+    // Reset to neutral first: absent maps behave like pre-deck patches.
+    sample_deck_slice_counts.fill(0);
+    for (auto& slot : sample_deck_slices)
+        for (auto& sl : slot) sl = SampleSlice{};
+    if (text == nullptr) return;
+    size_t pos = 0;
+    while (pos < len) {
+        size_t eol = pos;
+        while (eol < len && text[eol] != '\n') ++eol;
+        // Line grammar: SD_MAP_<slot>=start:stop,...  (allocation-free scan;
+        // any malformed pair rejects that whole line's map, never a partial
+        // silent slice set).
+        constexpr size_t kPrefix = 7; // "SD_MAP_"
+        if (eol - pos > kPrefix + 2 &&
+            std::memcmp(text + pos, "SD_MAP_", kPrefix) == 0 &&
+            text[pos + kPrefix] >= '0' && text[pos + kPrefix] < '0' + kSampleDeckSlots &&
+            text[pos + kPrefix + 1] == '=') {
+            const int slot = text[pos + kPrefix] - '0';
+            std::array<SampleSlice, kSampleDeckSlices> parsed{};
+            int n = 0;
+            bool ok = true;
+            size_t q = pos + kPrefix + 2;
+            while (q < eol && ok) {
+                if (n >= kSampleDeckSlices) { ok = false; break; }
+                std::uint32_t vals[2] = {0u, 0u};
+                for (int part = 0; part < 2 && ok; ++part) {
+                    std::uint32_t v = 0;
+                    bool any = false;
+                    while (q < eol && text[q] >= '0' && text[q] <= '9') {
+                        v = v * 10u + static_cast<std::uint32_t>(text[q] - '0');
+                        if (v > kSampleSlotMaxFrames) { ok = false; break; }
+                        any = true;
+                        ++q;
+                    }
+                    if (!any) ok = false;
+                    vals[part] = v;
+                    if (ok && part == 0) {
+                        if (q >= eol || text[q] != ':') ok = false;
+                        else ++q;
+                    }
+                }
+                if (!ok) break;
+                if (vals[0] >= vals[1]) { ok = false; break; }
+                parsed[static_cast<size_t>(n)].start_frame = vals[0];
+                parsed[static_cast<size_t>(n)].end_frame = vals[1];
+                ++n;
+                if (q < eol) {
+                    if (text[q] != ',') { ok = false; break; }
+                    ++q;
+                }
+            }
+            if (ok && n > 0) {
+                for (int i = 0; i < n; ++i)
+                    sample_deck_slices[static_cast<size_t>(slot)][static_cast<size_t>(i)] = parsed[static_cast<size_t>(i)];
+                sample_deck_slice_counts[static_cast<size_t>(slot)] = n;
+            }
+        }
+        pos = eol + 1;
+    }
 }
 
 } // namespace monkeys_ear

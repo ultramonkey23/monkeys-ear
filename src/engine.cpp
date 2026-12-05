@@ -151,9 +151,15 @@ void MonkeysEarEngine::update_sample_deck() {
     sample_deck_.set_settings(deck);
     for (int slot = 0; slot < kSampleDeckSlots; ++slot) {
         const int count = p.sample_deck_slice_counts[static_cast<size_t>(slot)];
-        if (count > 0)
-            sample_deck_.set_slices(slot, p.sample_deck_slices[static_cast<size_t>(slot)].data(), count);
+        sample_deck_.set_slices(slot,
+            count > 0 ? p.sample_deck_slices[static_cast<size_t>(slot)].data() : nullptr,
+            count);
     }
+}
+
+void MonkeysEarEngine::apply_sample_deck_maps(const char* text, size_t len) {
+    preset_manager_.mutable_current().apply_deck_maps(text, len);
+    update_sample_deck();
 }
 
 void MonkeysEarEngine::set_host_transport(double tempo, bool tempo_valid,

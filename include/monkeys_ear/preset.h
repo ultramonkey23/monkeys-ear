@@ -219,6 +219,14 @@ struct PresetData {
     PresetData();
     std::string serialize() const;
     bool deserialize(const std::string& data);
+
+    // Deck chop-map side channel (same SD_MAP_<s>= grammar as serialize()).
+    // Used by the VST3 state envelope, where 8x32 slice pairs cannot ride the
+    // float parameter stream. apply_deck_maps is line-transactional like
+    // deserialize: a malformed map rejects that slot's whole map, never a
+    // partial silent slice set, and the parse uses fixed buffers only.
+    std::string serialize_deck_maps() const;
+    void apply_deck_maps(const char* text, size_t len);
 };
 
 class PresetManager {
