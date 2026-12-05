@@ -59,6 +59,15 @@
      [Stereo Audio Out]
 ```
 
+**SampleDeck (Wave 3):** `include/monkeys_ear/sample_deck.h` adds a fixed-capacity
+sample/capture source that sums into the resolved exciter before the character
+chain. Eight mono slots (preallocated at construction), a 32-slice chop map per
+slot, a fixed 16-voice pool with linear interpolation, and live capture commit
+run entirely on the audio thread with zero allocations or locks; WAV decoding
+and slot/slice/settings mutation are managed-thread-only and transactional
+against sounding slots. Slices are designed as a direct VST3 parameter
+surface (wiring through PresetData is a later wave).
+
 ## 2. Hard Real-Time Guarantees
 - **Allocations**: Zero dynamic allocations in `process_block()`. All delay lines, voice pools, buffers, and tables are allocated during `init()`.
 - **Concurrency**: Zero locks, mutexes, condition variables, or atomic spins in audio thread.

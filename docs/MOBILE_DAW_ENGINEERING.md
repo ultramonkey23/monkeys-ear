@@ -147,3 +147,47 @@ Production source now owns a **single** `include/monkeys_ear/wav_writer.h`; prio
 **Follow-through dependency:** next production waves should connect edit/sound/pattern track state to offline rendering, preserve sample/FX tail semantics across tracks, test a true REAPER import, then extend the compatible sound/preset pack and Android touch/MIDI input. No parallel DAW project or mandatory AI layer.
 
 **Release NDEBUG regression (same wave):** The two new C++ probes now explicitly re-enable assertions in their own translation units even when a Release build supplies `-DNDEBUG`; otherwise their tests could falsely pass without evaluating conditions. Both portable probes were rerun with `-O3 -DNDEBUG -ffast-math -Werror` and with AddressSanitizer/UndefinedBehaviorSanitizer, and passed in the isolated execution environment. This does not extend proof to Android or REAPER.
+
+## Executed Wave 3 — sample loading / capture playback deck (2026-12-05)
+
+`include/monkeys_ear/sample_deck.h` implements the next consumer pressure: a
+zero-allocation sample/capture engine on the shared C++ core, feeding the same
+canonical engine path as the synth. Eight mono fixed-capacity slots
+(262144 frames preallocated at construction), a 32-slice chop map per slot
+(individually addressable pads), a fixed 16-voice pool with linear
+interpolation, pitch from MIDI note vs. slot root note, source-rate
+resampling, one-shot or sustained note-off behaviour, optional slice looping,
+and click-free attack/release envelopes. Notes map to slices MPC-style with a
+whole-slot transposed fallback, so one capture can be chopped *or* played as a
+pitched instrument.
+
+Live capture (`capture_arm` / `capture_stop` / `capture_abort`) records the raw
+external input on the audio thread and commits transactionally at stop; an
+empty capture never destroys previously committed content and triggers are
+refused into a capturing slot. Managed-thread mutation (`load_frames`,
+`load_wav_file`, `set_slices`, `set_settings`) is rejected transactionally
+while the target slot sounds or captures; invalid content (non-finite by
+bit-level IEEE checks, non-monotonic slices, out-of-range counts/rates) never
+partially commits. Offline WAV intake covers PCM 16/24/32 and IEEE float32,
+mono or stereo-downmixed, reusing the WavWriter-era doctrine that file IO is
+forbidden on the audio callback.
+
+Engine integration (`MonkeysEarEngine::sample_deck()`): enabled decks sum into
+the resolved exciter in any route mode; MIDI note-on triggers mapped slices
+layered with the synth (own note-id namespace ≥ 20000), note-off/all-notes-off
+forward to the deck, and `reset()` aborts captures. Disabled decks are
+bitwise-invisible in the render path, so existing presets and snapshot tests
+are unchanged.
+
+`test/test_sample_deck.cpp` verifies slot commits and rejection, slicing,
+pitch ratios, interpolation, one-shot/loop lifecycles, capture commit/abort/
+empty-commit semantics, a 24-bit WAV round-trip through `WavWriter`, the
+integrated engine path, and zero global `operator new` calls across 20,000
+process frames with 16 voices and an active capture. `run_tests.bat` requires
+`monkeys_ear_sample_deck_probe`.
+
+**Explicit limits:** no multi-slot sample stretching/time-stretch, no stereo
+slots, no disk streaming (slots are memory-resident by design for mobile RT),
+no host file-browser glue yet; the VST3 parameter surface for slots/slices is
+documented but not yet wired through `PresetData`. Android sample ingestion
+will use SAF-mediated file copies into slot memory, not callback-time IO.

@@ -38,6 +38,7 @@ for %%T in (
     monkeys_ear_snapshot_replay_probe
     monkeys_ear_pattern_transport_probe
     monkeys_ear_stem_bundle_probe
+    monkeys_ear_sample_deck_probe
     monkeys_ear_host_probe
     monkeys_ear_vocal_host_probe
     monkeys_ear_onion_eq_host_probe

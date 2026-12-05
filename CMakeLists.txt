@@ -11,6 +11,17 @@ else()
     add_compile_options(-O3 -ffast-math -Wall -Wextra -Wno-unused-parameter)
 endif()
 
+# Hostile-value tests must inject real inf/NaN bit patterns. Under clang/gcc
+# -ffast-math those constants fold to finite garbage and the inline bit-level
+# guards are assumed always-true, silently voiding every non-finite rejection
+# test. Test targets drop -ffast-math for this reason; the product core keeps
+# its fast-math flags unchanged.
+function(monkeys_ear_test_target target)
+    if(NOT MSVC)
+        target_compile_options(${target} PRIVATE -fno-fast-math)
+    endif()
+endfunction()
+
 add_library(monkeys_ear_core STATIC
     src/voice.cpp
     src/wavetable.cpp
@@ -45,14 +56,17 @@ target_include_directories(monkeys_ear_core PUBLIC
 
 # Native-engine verification for offline developmental preset growth.
 add_executable(monkeys_ear_preset_growth_probe test/test_preset_growth.cpp)
+monkeys_ear_test_target(monkeys_ear_preset_growth_probe)
 target_link_libraries(monkeys_ear_preset_growth_probe PRIVATE monkeys_ear_core)
 
 add_executable(monkeys_ear_test_runner test/test_dsp_core.cpp)
+monkeys_ear_test_target(monkeys_ear_test_runner)
 target_include_directories(monkeys_ear_test_runner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test)
 target_link_libraries(monkeys_ear_test_runner PRIVATE monkeys_ear_core)
 
 # Bounded projection decisions used by both instrument and standalone Onion EQ.
 add_executable(monkeys_ear_onion_projection_probe test/test_onion_projection.cpp)
+monkeys_ear_test_target(monkeys_ear_onion_projection_probe)
 target_link_libraries(monkeys_ear_onion_projection_probe PRIVATE monkeys_ear_core)
 
 # Product pattern/loop quantization program: compile-time note identity and
@@ -60,6 +74,7 @@ target_link_libraries(monkeys_ear_onion_projection_probe PRIVATE monkeys_ear_cor
 # The cross-platform mock checks exact timing, while this target also renders
 # audio through MonkeysEarEngine (no separate demonstration synthesizer).
 add_executable(monkeys_ear_pattern_transport_probe test/test_pattern_transport.cpp)
+monkeys_ear_test_target(monkeys_ear_pattern_transport_probe)
 target_link_libraries(monkeys_ear_pattern_transport_probe PRIVATE monkeys_ear_core)
 target_compile_definitions(monkeys_ear_pattern_transport_probe PRIVATE
     MONKEYS_EAR_PATTERN_INTEGRATION=1)
@@ -68,6 +83,7 @@ target_compile_definitions(monkeys_ear_pattern_transport_probe PRIVATE
 # and the integrated target renders two different existing Monkey's Ear sounds
 # through the same PatternPlayer -> MonkeysEarEngine path before stem export.
 add_executable(monkeys_ear_stem_bundle_probe test/test_stem_bundle.cpp)
+monkeys_ear_test_target(monkeys_ear_stem_bundle_probe)
 target_link_libraries(monkeys_ear_stem_bundle_probe PRIVATE monkeys_ear_core)
 target_compile_definitions(monkeys_ear_stem_bundle_probe PRIVATE
     MONKEYS_EAR_STEM_INTEGRATION=1)
@@ -75,39 +91,55 @@ target_compile_definitions(monkeys_ear_stem_bundle_probe PRIVATE
 add_executable(monkeys_ear_stem_render src/stem_render_cli.cpp)
 target_link_libraries(monkeys_ear_stem_render PRIVATE monkeys_ear_core)
 
+# Wave 3: sample loading / capture playback deck. Standalone deterministic
+# probes (slot commits, slicing, capture lifecycle, WAV round-trip, zero-alloc
+# proof) plus the integrated engine path (deck summed into MonkeysEarEngine).
+add_executable(monkeys_ear_sample_deck_probe test/test_sample_deck.cpp)
+monkeys_ear_test_target(monkeys_ear_sample_deck_probe)
+target_link_libraries(monkeys_ear_sample_deck_probe PRIVATE monkeys_ear_core)
+target_compile_definitions(monkeys_ear_sample_deck_probe PRIVATE
+    MONKEYS_EAR_SAMPLE_INTEGRATION=1)
+
 # The four-tube rack is product DSP. Run its focused tests in addition to
 # the whole-engine suite, not as a disconnected prototype executable.
 add_executable(monkeys_ear_tube_rack_probe test/test_tube_rack.cpp)
+monkeys_ear_test_target(monkeys_ear_tube_rack_probe)
 target_link_libraries(monkeys_ear_tube_rack_probe PRIVATE monkeys_ear_core)
 
 # Hard musical-tone invariants for the actual filter, legacy triode and
 # shared saturation curve: brightness response, even/odd dirt, DC-free idle,
 # cutoff movement and warmth bandwidth. Part of the canonical DSP core.
 add_executable(monkeys_ear_tone_algorithms_probe test/test_tone_algorithms.cpp)
+monkeys_ear_test_target(monkeys_ear_tone_algorithms_probe)
 target_link_libraries(monkeys_ear_tone_algorithms_probe PRIVATE monkeys_ear_core)
 
 # Exercise the *production* FDN in a no-heap, no-reset, continuous-room-morph
 # proof. Deliberately separate test process to count global operator new calls.
 add_executable(monkeys_ear_reverb_rt_probe test/test_reverb_rt.cpp)
+monkeys_ear_test_target(monkeys_ear_reverb_rt_probe)
 target_link_libraries(monkeys_ear_reverb_rt_probe PRIVATE monkeys_ear_core)
 
 # This test exercises the exact snapshot ordering helper used by the VST3
 # processor on project recall. Run it without the Windows host as well.
 add_executable(monkeys_ear_snapshot_replay_probe test/test_snapshot_replay.cpp)
+monkeys_ear_test_target(monkeys_ear_snapshot_replay_probe)
 target_include_directories(monkeys_ear_snapshot_replay_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # Small isolated characterization harness for the pitch evidence layer. Keep it
 # separate from the large DSP suite so adversarial tracker work stays bounded.
 add_executable(monkeys_ear_vocal_tracker_probe test/test_vocal_tracker_probe.cpp)
+monkeys_ear_test_target(monkeys_ear_vocal_tracker_probe)
 target_link_libraries(monkeys_ear_vocal_tracker_probe PRIVATE monkeys_ear_core)
 
 # Research characterization probe for the product pitch chain
 # (VocalTargetEngine -> process_vocal_sample) driven with synthetic
 # time-varying contours; synthetic evidence never claims listening quality.
 add_executable(monkeys_ear_vocal_target_chain_probe test/test_vocal_target_chain_probe.cpp)
+monkeys_ear_test_target(monkeys_ear_vocal_target_chain_probe)
 target_link_libraries(monkeys_ear_vocal_target_chain_probe PRIVATE monkeys_ear_core)
 
 add_executable(monkeys_ear_upgrade_probe test/test_upgrade_probe.cpp)
+monkeys_ear_test_target(monkeys_ear_upgrade_probe)
 target_link_libraries(monkeys_ear_upgrade_probe PRIVATE monkeys_ear_core)
 
 # Legacy combined VST3 remains during migration. Standalone wrappers sit beside

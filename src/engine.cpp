@@ -37,6 +37,7 @@ void MonkeysEarEngine::init(float sample_rate, size_t max_block_size) {
         growth_resonator_.disable();
     onion_eq_.set_sample_rate(sample_rate_);
     pattern_sequencer_.prepare(sample_rate_);
+    sample_deck_.prepare(sample_rate_);
     eco_bus_.ensure_connected();
     keeper_preset_ = preset_manager_.get_current();
     cutoff_motion_.set_sample_rate(sample_rate_, 7.0f);
@@ -71,6 +72,7 @@ void MonkeysEarEngine::reset() {
     growth_resonator_.reset();
     onion_eq_.reset();
     pattern_sequencer_.reset(*this);
+    sample_deck_.reset();
     eco_bus_.publish_inactive(last_eco_slot_, 0);
     eco_peer_active_ = false;
     eco_peer_pitch_cents_ = 0.0f;
@@ -670,6 +672,10 @@ void MonkeysEarEngine::set_parameter_normalized(int id, float v) {
     } apply_macros();
 }
 
+void MonkeysEarEngine::set_sample_deck_settings(const SampleDeckSettings& settings) {
+    sample_deck_.set_settings(settings);
+}
+
 void MonkeysEarEngine::handle_midi_note_on(int note,float velocity,int channel,int note_id) {
     if(note<0||note>127||channel<0||channel>15||!finite32(velocity))return;
     velocity=clamp(velocity,0.0f,1.0f);
@@ -677,10 +683,15 @@ void MonkeysEarEngine::handle_midi_note_on(int note,float velocity,int channel,i
     last_velocity_=clamp(velocity,0.f,1.f);
     apply_macros();
     voice_manager_.note_on(note,velocity,channel,note_id);
+    if (sample_deck_.settings().enabled && sample_deck_.settings().trigger_from_midi) {
+        sample_deck_.trigger_note(note, velocity, kSampleDeckNoteIdBase + sample_note_seq_);
+        sample_note_seq_ = (sample_note_seq_ + 1) & 0x3FFF;
+    }
 }
 
 void MonkeysEarEngine::handle_midi_note_off(int note,int channel,int note_id) {
     voice_manager_.note_off(note,channel,note_id);
+    sample_deck_.release_note(note);
 }
 
 void MonkeysEarEngine::handle_midi_poly_pressure(int note,int channel,int note_id,float pressure) {
@@ -712,6 +723,7 @@ void MonkeysEarEngine::handle_midi_cc(int cc_number, float value_0_to_1) {
 
 void MonkeysEarEngine::handle_all_notes_off() {
     voice_manager_.all_notes_off();
+    sample_deck_.all_notes_off();
 }
 
 void MonkeysEarEngine::process_block(
@@ -830,6 +842,11 @@ void MonkeysEarEngine::render_audio_span(
         blended_ext = audio_input_.process_vocal_sample(blended_ext, external_sub_.tracked_frequency_hz(), external_sub_.confidence());
         audio_envelope_ += (std::abs(ext_sample)-audio_envelope_) * (std::abs(ext_sample)>audio_envelope_?.02f:.0008f);
 
+        // 2b. Wave 3 sample deck: fixed-capacity samples/captures, silent
+        // unless enabled (zero contribution when idle). The capture path
+        // records the raw external input only.
+        const float deck_sample = sample_deck_.process_sample(ext_sample);
+
         // 3. Routing Mode Resolution
         float exciter = 0.0f;
         if (p.input_route_mode == 2) {
@@ -842,6 +859,9 @@ void MonkeysEarEngine::render_audio_span(
             // Synth Instrument Primary (if mic blend macro > 0, blend in external audio)
             exciter = (p.macros[MACRO_MIC_BLEND] > 0.001f) ? blended_ext : synth_sample;
         }
+        // Sample deck sums into the resolved exciter when enabled so loaded
+        // samples/captures can play in any route mode.
+        if (sample_deck_.settings().enabled) exciter += deck_sample;
 
         // 4. Cody's Chrono-Stateful Resonant Body
         // (Multiscale State -> Resistance -> Repulsion -> Signed Coupling)

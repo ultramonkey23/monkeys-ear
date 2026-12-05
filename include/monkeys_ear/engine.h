@@ -21,6 +21,7 @@
 #include "monkeys_ear/onion_skin_eq.h"
 #include "monkeys_ear/ecosystem_bus.h"
 #include "monkeys_ear/pattern_sequencer.h"
+#include "monkeys_ear/sample_deck.h"
 
 namespace monkeys_ear {
 
@@ -77,6 +78,12 @@ public:
     void apply_growth_lineage_rt(const GrowthLineage& lineage, bool enable) noexcept;
     const PresetData& get_current_preset() const;
     int get_sequencer_step() const { return pattern_sequencer_.current_step(); }
+
+    // Wave 3 sample loading / capture playback deck. Mutations follow the
+    // sample_deck.h thread contract (managed thread for load/settings).
+    SampleDeck& sample_deck() noexcept { return sample_deck_; }
+    const SampleDeck& sample_deck() const noexcept { return sample_deck_; }
+    void set_sample_deck_settings(const SampleDeckSettings& settings);
 
     void set_master_gain_db(float db);
     void set_waveform(Waveform wf);
@@ -149,6 +156,8 @@ private:
     OnionSkinEQ onion_eq_;
     EcosystemBusClient eco_bus_;
     EnginePatternSequencer pattern_sequencer_{};
+    SampleDeck sample_deck_{};
+    int sample_note_seq_ = 0;
     PresetData keeper_preset_{};
     PresetData audition_preset_{};
     bool auditioning_growth_ = false;
