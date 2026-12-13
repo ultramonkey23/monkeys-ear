@@ -98,6 +98,12 @@ class PresetGrowth {
 public:
     // Each site has its own event cadence. A perturbation deposits energy and
     // lasting strain; branching is thresholded on the *local* filtered state.
+    // Offline-only developmental compiler: pin IEEE-754 float semantics so
+    // header-only callers (-fno-fast-math) and core TUs (-ffast-math) produce
+    // byte-identical lineage graphs and serialized presets.
+#if defined(__GNUC__) && !defined(__clang__)
+    __attribute__((optimize("no-fast-math")))
+#endif
     static GrownPreset develop(const PresetData& parent, std::uint32_t seed,
                                unsigned steps = 512, float pressure = 0.6f) {
         GrownPreset result{parent, {}};
