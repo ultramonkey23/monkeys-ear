@@ -1,4 +1,5 @@
 #include "monkeys_ear/engine.h"
+#include "monkeys_ear/sample_deck_params.h"
 #include <cmath>
 #include <bit>
 #include <cstdint>
@@ -572,6 +573,14 @@ void MonkeysEarEngine::set_parameter_normalized(int id, float v) {
         // The audio callback smooths both axes; no heavyweight DSP reset.
         return;
     }
+    // Sample deck block: mapping owned by monkeys_ear/sample_deck_params.h so
+    // live host automation cannot drift from preset recall (this range was
+    // previously shadowed by a stale guard and silently ignored).
+    if (id >= kSampleDeckParamFirst && id <= kSampleDeckParamLast) {
+        sd_param::decode(p, id, v);
+        update_sample_deck();
+        return;
+    }
     if (id >= 245 && id <= 258) {
         switch (id) {
             case 245: {
@@ -600,14 +609,6 @@ void MonkeysEarEngine::set_parameter_normalized(int id, float v) {
             case 256: p.pattern_quantize = v; update_pattern_sequencer(); return;
             case 257: p.pattern_gate = 0.10f + v * 0.90f; update_pattern_sequencer(); return;
             case 258: p.pattern_transpose = std::clamp(static_cast<int>(std::lround((v - 0.5f) * 24.0f)), -12, 12); update_pattern_sequencer(); return;
-            case 259: p.sample_deck_enabled = v >= 0.5f; update_sample_deck(); return;
-            case 260: p.sample_deck_trigger_slot = std::clamp(static_cast<int>(std::lround(v * 7.0f)), 0, 7); update_sample_deck(); return;
-            case 261: p.sample_deck_base_note = std::clamp(static_cast<int>(std::lround(v * 127.0f)), 0, 127); update_sample_deck(); return;
-            case 262: p.sample_deck_level = clamp(v, 0.0f, 1.0f) * 2.0f; update_sample_deck(); return;
-            case 263: { const float t = clamp(v, 0.0f, 1.0f); p.sample_deck_attack = t * t * 0.1f; update_sample_deck(); return; }
-            case 264: { const float t = clamp(v, 0.0f, 1.0f); p.sample_deck_release = t * t * 0.5f; update_sample_deck(); return; }
-            case 265: p.sample_deck_one_shot = v >= 0.5f; update_sample_deck(); return;
-            case 266: p.sample_deck_loop = v >= 0.5f; update_sample_deck(); return;
             default: return;
         }
     }

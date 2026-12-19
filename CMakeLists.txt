@@ -143,6 +143,17 @@ add_executable(monkeys_ear_upgrade_probe test/test_upgrade_probe.cpp)
 monkeys_ear_test_target(monkeys_ear_upgrade_probe)
 target_link_libraries(monkeys_ear_upgrade_probe PRIVATE monkeys_ear_core)
 
+# ME02 state-envelope recall proof on any host: drives the real
+# write_plugin_state/read_plugin_state codec from vst3_entry.cpp directly
+# (migration, corruption, side channels), so envelope claims execute
+# locally instead of only in the Windows host probes.
+add_executable(monkeys_ear_vst3_state_envelope_probe
+    test/test_vst3_state_envelope.cpp vst3/native_editor.cpp)
+monkeys_ear_test_target(monkeys_ear_vst3_state_envelope_probe)
+target_include_directories(monkeys_ear_vst3_state_envelope_probe PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/vst3)
+target_link_libraries(monkeys_ear_vst3_state_envelope_probe PRIVATE monkeys_ear_core)
+
 # Legacy combined VST3 remains during migration. Standalone wrappers sit beside
 # it and link the same core; no DSP fork is permitted.
 add_library(monkeys_ear SHARED vst3/vst3_entry.cpp vst3/native_editor.cpp)
@@ -187,7 +198,10 @@ set_target_properties(monkeys_ear_onion_eq PROPERTIES OUTPUT_NAME "monkeys_ear_o
 
 if(WIN32)
     add_executable(monkeys_ear_host_probe test/test_vst3_host_probe.cpp)
-    target_include_directories(monkeys_ear_host_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vst3)
+    # Probe aliases the real editor bridge + preset projection headers,
+    # which include monkeys_ear/* owners from include/.
+    target_include_directories(monkeys_ear_host_probe PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/vst3 ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_executable(monkeys_ear_vocal_host_probe test/test_vocal_vst3_probe.cpp)
     target_include_directories(monkeys_ear_vocal_host_probe PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/vst3

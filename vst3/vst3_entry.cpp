@@ -39,7 +39,8 @@ static const TUID kMonkeysEarControllerCID = INLINE_UID(
     0x4D6F6E6B, 0x65797345, 0x61724374, 0x726C7202
 );
 
-static constexpr int kNumParams = 267;
+static constexpr int kNumParams = monkeys_ear::ui::kPresetParamCount;
+static_assert(kNumParams == 267, "param surface grew: audit state migration + host probes");
 // Root + existing coherent, independently navigable instrument subsystems.
 static constexpr int kUnitCount = 15;
 static constexpr const char* kUnitNames[kUnitCount]={
@@ -260,14 +261,11 @@ struct SharedPluginState {
         params[256].store(1.0f);  // SEQ Quantize Strength
         params[257].store((0.65f - 0.10f) / 0.90f); // SEQ Gate Length
         params[258].store(0.50f); // SEQ Transpose (0 st)
-        params[259].store(0.0f);  // SAMPLE Deck Enable (Off)
-        params[260].store(0.0f);  // SAMPLE Trigger Slot (Slot 1)
-        params[261].store(60.0f / 127.0f); // SAMPLE Base Note (C4)
-        params[262].store(0.5f);  // SAMPLE Level (1.0)
-        params[263].store(0.141421356f); // SAMPLE Attack (2 ms, sqrt map)
-        params[264].store(0.126491106f); // SAMPLE Release (8 ms, sqrt map)
-        params[265].store(1.0f);  // SAMPLE One-Shot
-        params[266].store(0.0f);  // SAMPLE Slice Loop (Off)
+        // SAMPLE deck block: defaults derived from PresetData neutral through
+        // the shared mapping (Enable off, Slot 1, C4, Level 1.0, 2 ms / 8 ms,
+        // one-shot on, slice loop off).
+        for (int id = monkeys_ear::kSampleDeckParamFirst; id <= monkeys_ear::kSampleDeckParamLast; ++id)
+            params[id].store(monkeys_ear::sd_param::encode(monkeys_ear::PresetData{}, id));
         for (int i = 0; i < kNumParams; ++i) dirty[i].store(false);
     }
 };
@@ -1030,9 +1028,8 @@ public:
             : paramIndex==254?31
             : paramIndex==255?5
             : paramIndex==258?24
-            : (paramIndex==259||paramIndex==265||paramIndex==266)?1
-            : paramIndex==260?7
-            : paramIndex==261?127
+            : (paramIndex>=monkeys_ear::kSampleDeckParamFirst && paramIndex<=monkeys_ear::kSampleDeckParamLast)
+                ?monkeys_ear::sd_param::step_count(paramIndex)
             : ((paramIndex>=101&&paramIndex<=112&&((paramIndex-101)%3)<2)?7:0);
         info.unitId = unit_for_parameter(paramIndex);
         // Pitch bend and pressure are hidden from ordinary editing, but must
@@ -1139,13 +1136,10 @@ public:
                 "SEQ: Division", "SEQ: Quantize Strength", "SEQ: Gate Length", "SEQ: Transpose"
             };
             std::snprintf(title,sizeof(title),"%s",extTitles3[paramIndex-245]);
-        } else if(paramIndex>=259&&paramIndex<=266){
-            static constexpr const char* extTitles4[8] = {
-                "SAMPLE: Enable", "SAMPLE: Trigger Slot", "SAMPLE: Base Note",
-                "SAMPLE: Level", "SAMPLE: Attack", "SAMPLE: Release",
-                "SAMPLE: One-Shot", "SAMPLE: Slice Loop"
-            };
-            std::snprintf(title,sizeof(title),"%s",extTitles4[paramIndex-259]);
+        } else if(paramIndex>=monkeys_ear::kSampleDeckParamFirst
+                  && paramIndex<=monkeys_ear::kSampleDeckParamLast){
+            std::snprintf(title,sizeof(title),"%s",
+                          monkeys_ear::sd_param::title(paramIndex));
         } else {
             std::snprintf(title,sizeof(title),"%s",titles[paramIndex]);
         }

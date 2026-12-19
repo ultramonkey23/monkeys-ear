@@ -507,7 +507,7 @@ void test_param_snapshot_round_trip() {
     a.sample_deck_one_shot = false;
     a.sample_deck_loop = true;
 
-    std::array<float, 267> norm{};
+    std::array<float, monkeys_ear::ui::kPresetParamCount> norm{};
     norm.fill(0.0f);
     ui::emit_preset_params(a, [&](int id, float value) {
         if (id >= 0 && id < static_cast<int>(norm.size())) norm[static_cast<std::size_t>(id)] = value;

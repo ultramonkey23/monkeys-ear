@@ -822,7 +822,8 @@ void test_arturia_class_midi_keyboard_notes() {
 
 void test_factory_projection_for_native_editor() {
     std::cout<<"[TEST] Shared Factory Snapshot / PLAY and EXPLORE State Consistency... ";
-    constexpr int N=267;
+    constexpr int N = monkeys_ear::ui::kPresetParamCount;
+    static_assert(N == 267, "param surface grew: audit factory projection + state migration");
     std::array<float,N> params{};
     std::array<bool,N> covered{};
     for(int patch=0;patch<8;++patch) {

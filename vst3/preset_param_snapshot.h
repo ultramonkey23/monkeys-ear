@@ -1,9 +1,28 @@
 #pragma once
 #include "monkeys_ear/preset.h"
+#include "monkeys_ear/sample_deck_params.h"
 #include <cmath>
 #include <algorithm>
 
 namespace monkeys_ear::ui {
+// The full engine parameter surface this projection covers (IDs 0..N-1).
+// Single owner: the VST3 envelope, host probes, and tests derive counts and
+// stream sizes from here instead of hardcoding them.
+constexpr int kPresetParamCount = kSampleDeckParamLast + 1;
+
+// ME02 state-envelope layout shared by the plugin entry and its probes:
+// header (magic+version+count) + params + two bounded side channels, each
+// framed by a has-flag byte and a u32 payload length.
+namespace state_size {
+constexpr int kHeaderBytes = 12;
+constexpr int kChannelHeaderBytes = 5;
+inline std::size_t stream(std::size_t growth_payload = 0, std::size_t maps_payload = 0) {
+    return std::size_t(kHeaderBytes) +
+           std::size_t(kPresetParamCount) * sizeof(float) +
+           2u * std::size_t(kChannelHeaderBytes) + growth_payload + maps_payload;
+}
+} // namespace state_size
+
 // Canonical reverse projection used by BOTH controller and processor when a
 // factory preset is selected. No UI-specific DSP state or duplicated patches.
 // Selectors and live hardware expression intentionally stay outside snapshots.
@@ -191,15 +210,10 @@ void emit_preset_params(const PresetData& p,Emit&& emit){
     put(256, clamp(p.pattern_quantize, 0.0f, 1.0f));
     put(257, clamp((p.pattern_gate - 0.10f) / 0.90f, 0.0f, 1.0f));
     put(258, clamp(static_cast<float>(std::clamp(p.pattern_transpose, -12, 12)) / 24.0f + 0.5f, 0.0f, 1.0f));
-    put(259, p.sample_deck_enabled ? 1.0f : 0.0f);
-    put(260, static_cast<float>(std::clamp(p.sample_deck_trigger_slot, 0, kSampleDeckSlots - 1)) /
-                 static_cast<float>(kSampleDeckSlots - 1));
-    put(261, static_cast<float>(std::clamp(p.sample_deck_base_note, 0, 127)) / 127.0f);
-    put(262, clamp(p.sample_deck_level, 0.0f, 2.0f) * 0.5f);
-    put(263, std::sqrt(clamp(p.sample_deck_attack, 0.0f, 0.1f) / 0.1f));
-    put(264, std::sqrt(clamp(p.sample_deck_release, 0.0f, 0.5f) / 0.5f));
-    put(265, p.sample_deck_one_shot ? 1.0f : 0.0f);
-    put(266, p.sample_deck_loop ? 1.0f : 0.0f);
+    // Sample deck block: the mapping lives in monkeys_ear/sample_deck_params.h
+    // (single owner shared with the engine and host metadata).
+    for (int id = kSampleDeckParamFirst; id <= kSampleDeckParamLast; ++id)
+        put(id, sd_param::encode(p, id));
 }
 
 template <class ReadParam>
@@ -390,17 +404,8 @@ inline PresetData preset_from_params(ReadParam&& get, const std::string& growth_
     p.pattern_quantize = clamp(get(256), 0.0f, 1.0f);
     p.pattern_gate = 0.10f + clamp(get(257), 0.0f, 1.0f) * 0.90f;
     p.pattern_transpose = std::clamp(static_cast<int>(std::lround((clamp(get(258), 0.0f, 1.0f) - 0.5f) * 24.0f)), -12, 12);
-    p.sample_deck_enabled = get(259) >= 0.5f;
-    p.sample_deck_trigger_slot = std::clamp(
-        static_cast<int>(std::lround(clamp(get(260), 0.0f, 1.0f) * static_cast<float>(kSampleDeckSlots - 1))),
-        0, kSampleDeckSlots - 1);
-    p.sample_deck_base_note = std::clamp(
-        static_cast<int>(std::lround(clamp(get(261), 0.0f, 1.0f) * 127.0f)), 0, 127);
-    p.sample_deck_level = clamp(get(262), 0.0f, 1.0f) * 2.0f;
-    { const float v = clamp(get(263), 0.0f, 1.0f); p.sample_deck_attack = v * v * 0.1f; }
-    { const float v = clamp(get(264), 0.0f, 1.0f); p.sample_deck_release = v * v * 0.5f; }
-    p.sample_deck_one_shot = get(265) >= 0.5f;
-    p.sample_deck_loop = get(266) >= 0.5f;
+    for (int id = kSampleDeckParamFirst; id <= kSampleDeckParamLast; ++id)
+        sd_param::decode(p, id, get(id));
     return p;
 }
 

@@ -7,24 +7,17 @@
 #include <string>
 #include <limits>
 #include "vst3_sdk_minimal.h"
+#include "editor_bridge.h"
+#include "preset_param_snapshot.h"
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
-static const TUID kBridge_iid = INLINE_UID(
-    0x4D6F6E6B, 0x65794561, 0x72427264, 0x67653031
-);
-
-class IMonkeysEarEditorBridgeProbe {
-public:
-    virtual ~IMonkeysEarEditorBridgeProbe() = default;
-    virtual std::string get_growth_snapshot() const = 0;
-    virtual void set_growth_snapshot(const std::string& snapshot, bool active) = 0;
-    virtual std::string get_sample_deck_maps() const = 0;
-    virtual void set_sample_deck_maps(const std::string& maps) = 0;
-    virtual int get_sequencer_step() const = 0;
-    virtual void release_bridge_ref() noexcept = 0;
-};
+// The probe drives the REAL editor bridge interface. Earlier waves
+// redeclared the vtable locally, which is silent UB the moment declaration
+// order drifts from editor_bridge.h; aliasing makes that drift impossible.
+using IMonkeysEarEditorBridgeProbe = monkeys_ear::ui::IMonkeysEarEditorBridge;
+static const TUID kBridge_iid = monkeys_ear::ui::kMonkeysEarEditorBridge_iid;
 
 typedef IPluginFactory* (SMTG_STDCALL *GetPluginFactoryProc)();
 
@@ -420,7 +413,7 @@ int main() {
 
     MemoryStream state_stream;
     CHECK_STAGE(fx_comp->getState(&state_stream)==kResultOk,"serialize FX state");
-    CHECK_STAGE(state_stream.bytes.size()==12u+267u*sizeof(float)+10u,"serialized state size");
+    CHECK_STAGE(state_stream.bytes.size()==monkeys_ear::ui::state_size::stream(),"serialized state size");
     state_stream.pos=0; CHECK_STAGE(controller->setComponentState(&state_stream)==kResultOk,"controller accepts component state");
     ParameterInfo tube_type{},amp_sustain{},division{};
     CHECK_STAGE(controller->getParameterInfo(154,tube_type)==kResultOk && tube_type.stepCount==13,
@@ -506,7 +499,7 @@ int main() {
     std::memcpy(legacy.bytes.data()+8,&legacy_count,4);
     CHECK_STAGE(instr_comp->setState(&legacy)==kResultOk,"read legacy v3 host snapshot without new rack fields");
     MemoryStream migrated;CHECK_STAGE(instr_comp->getState(&migrated)==kResultOk &&
-        migrated.bytes.size()==12u+267u*sizeof(float)+10u,"legacy snapshot migrated with appended controls");
+        migrated.bytes.size()==monkeys_ear::ui::state_size::stream(),"legacy snapshot migrated with appended controls");
     // A v6/176-parameter project must adopt *neutral* gesture axes.
     MemoryStream previous_wave;
     previous_wave.bytes=a_state.bytes;
@@ -518,7 +511,7 @@ int main() {
                 "load previous wave's 176-parameter instrument state");
     MemoryStream migrated6;
     CHECK_STAGE(instr_comp->getState(&migrated6)==kResultOk &&
-                migrated6.bytes.size()==12u+267u*sizeof(float)+10u,
+                migrated6.bytes.size()==monkeys_ear::ui::state_size::stream(),
                 "migrate v6 session to 259 without losing old parameters");
     float default_drift=99,default_fracture=99;
     std::memcpy(&default_drift,migrated6.bytes.data()+12u+176u*sizeof(float),4);
@@ -535,7 +528,7 @@ int main() {
     CHECK_STAGE(instr_comp->setState(&v9_state)==kResultOk,"migrate v9 245-param snapshot to v10");
     MemoryStream migrated9;
     CHECK_STAGE(instr_comp->getState(&migrated9)==kResultOk &&
-                migrated9.bytes.size()==12u+267u*sizeof(float)+10u,
+                migrated9.bytes.size()==monkeys_ear::ui::state_size::stream(),
                 "v9 245-param snapshot migrates cleanly to v10 259-param");
     float default_seq_en=99.f,default_seq_tr=99.f;
     std::memcpy(&default_seq_en,migrated9.bytes.data()+12u+252u*sizeof(float),4);
@@ -557,7 +550,7 @@ int main() {
         br->set_growth_snapshot(g1,true);
         MemoryStream v10_with_growth;
         CHECK_STAGE(instr_comp->getState(&v10_with_growth)==kResultOk &&
-                    v10_with_growth.bytes.size()==12u+267u*sizeof(float)+10u+g1.size(),
+                    v10_with_growth.bytes.size()==monkeys_ear::ui::state_size::stream(g1.size()),
                     "v10 state stream embeds frozen growth_snapshot trailer");
         IComponent* fresh_c=nullptr; IEditController* fresh_k=nullptr;
         CHECK_STAGE(factory2->createInstance(info0.cid,IComponent_iid,reinterpret_cast<void**>(&fresh_c))==kResultOk &&
@@ -594,7 +587,7 @@ int main() {
         br->set_sample_deck_maps(m1);
         MemoryStream v11_with_maps;
         CHECK_STAGE(instr_comp->getState(&v11_with_maps)==kResultOk &&
-                    v11_with_maps.bytes.size()==12u+267u*sizeof(float)+10u+m1.size(),
+                    v11_with_maps.bytes.size()==monkeys_ear::ui::state_size::stream(0,m1.size()),
                     "v11 state stream embeds deck chop-map trailer");
         IComponent* fresh_c=nullptr; IEditController* fresh_k=nullptr;
         CHECK_STAGE(factory2->createInstance(info0.cid,IComponent_iid,reinterpret_cast<void**>(&fresh_c))==kResultOk &&
@@ -624,7 +617,7 @@ int main() {
         CHECK_STAGE(instr_comp->setState(&v10_plain)==kResultOk,"v10 stream without map trailer still recalls");
         MemoryStream post_v10;
         CHECK_STAGE(instr_comp->getState(&post_v10)==kResultOk &&
-                    post_v10.bytes.size()==12u+267u*sizeof(float)+10u,
+                    post_v10.bytes.size()==monkeys_ear::ui::state_size::stream(),
                     "pre-v11 recall neutralizes stale deck chop maps");
         br->set_sample_deck_maps("");
         ccp->disconnect(icp);
@@ -674,7 +667,7 @@ int main() {
     // reopen. Execute a real IComponent::setState/process/getState round-trip.
     MemoryStream edited_patch;
     CHECK_STAGE(instr_comp->getState(&edited_patch)==kResultOk &&
-                edited_patch.bytes.size()==12u+267u*sizeof(float)+10u,
+                edited_patch.bytes.size()==monkeys_ear::ui::state_size::stream(),
                 "capture instrument snapshot before edited-patch recall");
     const auto patch_override=[&](int id,float value){
         std::memcpy(edited_patch.bytes.data()+12u+
@@ -750,7 +743,7 @@ int main() {
                 "sounding stereo instrument clears stale host silence flags");
     MemoryStream selected_patch_state;
     CHECK_STAGE(instr_comp->getState(&selected_patch_state)==kResultOk &&
-                selected_patch_state.bytes.size()==12u+267u*sizeof(float)+10u,
+                selected_patch_state.bytes.size()==monkeys_ear::ui::state_size::stream(),
                 "host can serialize live selected factory patch");
     float selected_tube=0,selected_groove=0;
     std::memcpy(&selected_tube,selected_patch_state.bytes.data()+12u+124u*sizeof(float),4);
@@ -771,7 +764,7 @@ int main() {
                 "perform FRACTURE through host parameter events");
     MemoryStream gesture_state;
     CHECK_STAGE(instr_comp->getState(&gesture_state)==kResultOk &&
-                gesture_state.bytes.size()==12u+267u*sizeof(float)+10u,
+                gesture_state.bytes.size()==monkeys_ear::ui::state_size::stream(),
                 "serialize audible performance field with the actual patch");
     float recorded_drift=0.f,recorded_fracture=0.f;
     std::memcpy(&recorded_drift,gesture_state.bytes.data()+12u+176u*sizeof(float),4);

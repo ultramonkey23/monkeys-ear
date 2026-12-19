@@ -65,6 +65,13 @@ PresetData::PresetData()
     macros[MACRO_CHARACTER] = 0.50f;  // Dynamic cathode sag
 }
 
+// Canonical SD_MAP grammar helpers (defined with the other SD parsers below).
+namespace {
+int sd_map_key_slot(const char* key, size_t len);
+bool sd_parse_map_value(const char* text, size_t len, SampleSlice* out, int& count);
+void sd_emit_map_value(std::string& out, const SampleSlice* slices, int count);
+} // namespace
+
 std::string PresetData::serialize() const {
     std::ostringstream oss;
     oss << std::setprecision(9);
@@ -191,13 +198,12 @@ std::string PresetData::serialize() const {
        <<"\nSD_ONE_SHOT="<<(sample_deck_one_shot?1:0)
        <<"\nSD_LOOP="<<(sample_deck_loop?1:0);
     for (int s = 0; s < kSampleDeckSlots; ++s) {
-        if (sample_deck_slice_counts[static_cast<size_t>(s)] <= 0) continue;
+        const int count = sample_deck_slice_counts[static_cast<size_t>(s)];
+        if (count <= 0) continue;
         oss << "\nSD_MAP_" << s << "=";
-        for (int i = 0; i < sample_deck_slice_counts[static_cast<size_t>(s)]; ++i) {
-            if (i) oss << ",";
-            const auto& sl = sample_deck_slices[static_cast<size_t>(s)][static_cast<size_t>(i)];
-            oss << sl.start_frame << ":" << sl.end_frame;
-        }
+        std::string map_value;
+        sd_emit_map_value(map_value, sample_deck_slices[static_cast<size_t>(s)].data(), count);
+        oss << map_value;
     }
     for (size_t i = 0; i < 8; ++i) {
         oss << "\nGEN_H" << (i + 1) << "=" << gen_harmonics[i];
@@ -227,39 +233,68 @@ float sd_parse_float(const std::string& text, float lo, float hi, float fallback
     return clamp(v, lo, hi);
 }
 
-// Bounded no-throw chop-map parse: any malformed pair rejects the whole map
-// (no partial silent state), then the caller commits atomically.
-bool sd_parse_map(const std::string& value,
-                  std::array<SampleSlice, kSampleDeckSlices>& out, int& count) {
+// Canonical SD_MAP_<slot> chop-map grammar (single owner). The key form is
+// "SD_MAP_<s>" with s in [0, kSampleDeckSlots); the value form is
+// "start:stop,start:stop,..." with strict digits-only tokens. All preset text
+// parsing and the state side channel compose these two functions, so one
+// grammar change can never leave a parser behind.
+int sd_map_key_slot(const char* key, size_t len) {
+    if (len != 8 || std::memcmp(key, "SD_MAP_", 7) != 0) return -1;
+    const char c = key[7];
+    if (c < '0' || c >= '0' + kSampleDeckSlots) return -1;
+    return c - '0';
+}
+
+// Fixed-buffer value parse: any malformed pair rejects the whole map (no
+// partial silent slice set), then the caller commits atomically.
+bool sd_parse_map_value(const char* text, size_t len,
+                        SampleSlice* out, int& count) {
     std::array<SampleSlice, kSampleDeckSlices> parsed{};
     int n = 0;
-    std::size_t pos = 0;
-    while (pos < value.size()) {
+    size_t q = 0;
+    while (q < len) {
         if (n >= kSampleDeckSlices) return false;
-        const std::size_t colon = value.find(':', pos);
-        if (colon == std::string::npos || colon == pos) return false;
-        const std::size_t comma = value.find(',', colon + 1);
-        const std::size_t endpos = (comma == std::string::npos) ? value.size() : comma;
-        if (endpos <= colon + 1) return false;
-        const std::string token_a = value.substr(pos, colon - pos);
-        const std::string token_b = value.substr(colon + 1, endpos - colon - 1);
-        char* end_a = nullptr;
-        char* end_b = nullptr;
-        const long start = std::strtol(token_a.c_str(), &end_a, 10);
-        const long stop = std::strtol(token_b.c_str(), &end_b, 10);
-        if (end_a != token_a.c_str() + token_a.size()) return false;
-        if (end_b != token_b.c_str() + token_b.size()) return false;
-        if (start < 0 || stop < 0) return false;
-        if (start >= stop || static_cast<std::size_t>(stop) > kSampleSlotMaxFrames) return false;
-        parsed[static_cast<size_t>(n)].start_frame = static_cast<std::uint32_t>(start);
-        parsed[static_cast<size_t>(n)].end_frame = static_cast<std::uint32_t>(stop);
+        std::uint32_t vals[2] = {0u, 0u};
+        for (int part = 0; part < 2; ++part) {
+            std::uint32_t v = 0;
+            bool any = false;
+            while (q < len && text[q] >= '0' && text[q] <= '9') {
+                v = v * 10u + static_cast<std::uint32_t>(text[q] - '0');
+                if (v > kSampleSlotMaxFrames) return false;
+                any = true;
+                ++q;
+            }
+            if (!any) return false;
+            vals[part] = v;
+            if (part == 0) {
+                if (q >= len || text[q] != ':') return false;
+                ++q;
+            }
+        }
+        if (vals[0] >= vals[1]) return false;
+        parsed[static_cast<size_t>(n)].start_frame = vals[0];
+        parsed[static_cast<size_t>(n)].end_frame = vals[1];
         ++n;
-        pos = endpos + 1;
+        if (q < len) {
+            if (text[q] != ',') return false;
+            ++q;
+        }
     }
     if (n == 0) return false;
-    out = parsed;
+    for (int i = 0; i < n; ++i) out[i] = parsed[static_cast<size_t>(i)];
     count = n;
     return true;
+}
+
+// Canonical value emitter (managed threads only: preset serialize is not an
+// RT path).
+void sd_emit_map_value(std::string& out, const SampleSlice* slices, int count) {
+    for (int i = 0; i < count; ++i) {
+        if (i) out += ',';
+        out += std::to_string(slices[i].start_frame);
+        out += ':';
+        out += std::to_string(slices[i].end_frame);
+    }
 }
 } // namespace
 
@@ -387,12 +422,16 @@ bool PresetData::deserialize(const std::string& data) {
         else if (key == "SD_RELEASE") sample_deck_release = sd_parse_float(val_str, 0.0f, 0.5f, 0.008f);
         else if (key == "SD_ONE_SHOT") sample_deck_one_shot = sd_parse_int(val_str, 0, 1, 1) != 0;
         else if (key == "SD_LOOP") sample_deck_loop = sd_parse_int(val_str, 0, 1, 0) != 0;
-        else if (key.rfind("SD_MAP_", 0) == 0 && key.size() == 8) {
-            const int s = key[7] - '0';
-            if (s >= 0 && s < kSampleDeckSlots) {
+        else if (key.rfind("SD_MAP_", 0) == 0) {
+            const int s = sd_map_key_slot(key.data(), key.size());
+            if (s >= 0) {
                 int parsed_count = 0;
-                if (sd_parse_map(val_str, sample_deck_slices[static_cast<size_t>(s)], parsed_count))
+                SampleSlice parsed_map[kSampleDeckSlices]{};
+                if (sd_parse_map_value(val_str.data(), val_str.size(), parsed_map, parsed_count)) {
+                    for (int i = 0; i < parsed_count; ++i)
+                        sample_deck_slices[static_cast<size_t>(s)][static_cast<size_t>(i)] = parsed_map[i];
                     sample_deck_slice_counts[static_cast<size_t>(s)] = parsed_count;
+                }
             }
         }
         else if (key.rfind("GEN_H",0)==0 && key.size()==6) {
@@ -773,18 +812,16 @@ PresetData PresetManager::create_glass_chamber() {
 }
 
 std::string PresetData::serialize_deck_maps() const {
-    std::ostringstream oss;
+    std::string out;
     for (int s = 0; s < kSampleDeckSlots; ++s) {
         const int count = sample_deck_slice_counts[static_cast<size_t>(s)];
         if (count <= 0) continue;
-        oss << "\nSD_MAP_" << s << "=";
-        for (int i = 0; i < count; ++i) {
-            if (i) oss << ",";
-            const auto& sl = sample_deck_slices[static_cast<size_t>(s)][static_cast<size_t>(i)];
-            oss << sl.start_frame << ":" << sl.end_frame;
-        }
+        out += "\nSD_MAP_";
+        out += static_cast<char>('0' + s);
+        out += '=';
+        sd_emit_map_value(out, sample_deck_slices[static_cast<size_t>(s)].data(), count);
     }
-    return oss.str();
+    return out;
 }
 
 void PresetData::apply_deck_maps(const char* text, size_t len) {
@@ -797,52 +834,21 @@ void PresetData::apply_deck_maps(const char* text, size_t len) {
     while (pos < len) {
         size_t eol = pos;
         while (eol < len && text[eol] != '\n') ++eol;
-        // Line grammar: SD_MAP_<slot>=start:stop,...  (allocation-free scan;
-        // any malformed pair rejects that whole line's map, never a partial
-        // silent slice set).
-        constexpr size_t kPrefix = 7; // "SD_MAP_"
-        if (eol - pos > kPrefix + 2 &&
-            std::memcmp(text + pos, "SD_MAP_", kPrefix) == 0 &&
-            text[pos + kPrefix] >= '0' && text[pos + kPrefix] < '0' + kSampleDeckSlots &&
-            text[pos + kPrefix + 1] == '=') {
-            const int slot = text[pos + kPrefix] - '0';
-            std::array<SampleSlice, kSampleDeckSlices> parsed{};
-            int n = 0;
-            bool ok = true;
-            size_t q = pos + kPrefix + 2;
-            while (q < eol && ok) {
-                if (n >= kSampleDeckSlices) { ok = false; break; }
-                std::uint32_t vals[2] = {0u, 0u};
-                for (int part = 0; part < 2 && ok; ++part) {
-                    std::uint32_t v = 0;
-                    bool any = false;
-                    while (q < eol && text[q] >= '0' && text[q] <= '9') {
-                        v = v * 10u + static_cast<std::uint32_t>(text[q] - '0');
-                        if (v > kSampleSlotMaxFrames) { ok = false; break; }
-                        any = true;
-                        ++q;
-                    }
-                    if (!any) ok = false;
-                    vals[part] = v;
-                    if (ok && part == 0) {
-                        if (q >= eol || text[q] != ':') ok = false;
-                        else ++q;
-                    }
+        // Line grammar: SD_MAP_<slot>=start:stop,... — framing only here; the
+        // canonical grammar owners do key and value work (same functions the
+        // text parser uses). Any malformed pair rejects that whole line's map.
+        constexpr size_t kPrefix = 8; // "SD_MAP_<s>"
+        if (eol - pos > kPrefix + 1 && text[pos + kPrefix] == '=') {
+            const int slot = sd_map_key_slot(text + pos, kPrefix);
+            if (slot >= 0) {
+                int n = 0;
+                SampleSlice parsed[kSampleDeckSlices]{};
+                if (sd_parse_map_value(text + pos + kPrefix + 1,
+                                       eol - pos - kPrefix - 1, parsed, n)) {
+                    for (int i = 0; i < n; ++i)
+                        sample_deck_slices[static_cast<size_t>(slot)][static_cast<size_t>(i)] = parsed[i];
+                    sample_deck_slice_counts[static_cast<size_t>(slot)] = n;
                 }
-                if (!ok) break;
-                if (vals[0] >= vals[1]) { ok = false; break; }
-                parsed[static_cast<size_t>(n)].start_frame = vals[0];
-                parsed[static_cast<size_t>(n)].end_frame = vals[1];
-                ++n;
-                if (q < eol) {
-                    if (text[q] != ',') { ok = false; break; }
-                    ++q;
-                }
-            }
-            if (ok && n > 0) {
-                for (int i = 0; i < n; ++i)
-                    sample_deck_slices[static_cast<size_t>(slot)][static_cast<size_t>(i)] = parsed[static_cast<size_t>(i)];
-                sample_deck_slice_counts[static_cast<size_t>(slot)] = n;
             }
         }
         pos = eol + 1;
